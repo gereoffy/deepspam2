@@ -47,6 +47,7 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `TAG_END_RE` | `re.Pattern` | A tag végének keresése a HTML5 tokenizer szerint (lásd `html2text()`). |
 | `TAG_END_USE_RE` | `bool` | `True` CPythonban: a `html2text()` a `TAG_END_RE`-t használja. PyPy alatt `False`: ott ugyanez bájtonkénti ciklussal fut, mert a JIT-elt ciklus a gyorsabb. |
 | `OPACITY_RE` | `re.Pattern` | Az `opacity:` értéke (szám, opcionálisan `%`) az `opacity_hidden()`-hez. |
+| `MAXHEIGHT0_RE` | `re.Pattern` | Nulla értékű `max-height:` a `max_height_hidden()`-hez. |
 | `FONTSIZE_RE`, `_FONTSIZE_PX` | `re.Pattern`, `dict` | A `font-size:` értéke és mértékegysége, ill. az egységek px-szorzói (`pt`, `pc`, `em`, `rem`, `%`) a `font_size_hidden()`-hez. |
 | `ATTR_RE_CACHE` | `dict[str, re.Pattern]` | Az `html_extract_attr()` lefordított regex-cache-e. |
 | `TAG_RE3`, `TAG_RE4`, `TAG_RE6` | `re.Pattern` | URL, e-mail cím és `.hu` domain felismerő regexek (`remove_url()`). `TAG_RE5` (számok) definiálva, de nincs használva. |
@@ -280,11 +281,16 @@ Jellemzők:
     zárója és a `</p>` nem zár le); vagy egy nyitó tag, ami implicit lezárja (`HIDE_ENDERS`). Lezáratlan elemnél a data végéig tart, mint a
     böngészőkben. Kétes esetben inkább láthatónak veszi a szöveget. A rejtett `<table>` / `<tbody>` / `<tr>` cellán kívüli
     szövege látható marad, mert a böngésző kiemeli a táblázatból. A lista legfeljebb 200 elemű (rosszindulatúan mély egymásba ágyazás ellen).
-  - `font-size` legfeljebb 2 px (`font_size_hidden()`: az utolsó érték, px-re váltva; egység nélkül csak a `0`), `max-height:0p…`,
+  - `font-size` legfeljebb 2 px (`font_size_hidden()`: az utolsó érték, px-re váltva; egység nélkül csak a `0`), `max-height:0` (`max_height_hidden()`),
     `mso-hide:all`, `opacity` 0.5 alatt (`opacity_hidden()`): csak a tag utáni szöveg marad ki, a következő tagig (a betűméretet a belső
     elem felülírhatja, a többit óvatosságból nem örökíti).
-  - Void elemek (`br`, `img`, `hr`, `input`…), kommentek és záró tagek stílusa nem számít: az utánuk álló szöveg látható
+  - Void elemek (`br`, `img`, `hr`, `input`…), kommentek és záró tagek stílusa az utánuk álló szöveget nem rejti el
     (`<img style="display:none">szöveg` → `szöveg`).
+  - Sortörés a rejtett elemeknél (a böngésző szerint): a `display:none` elemnek nincs doboza, ezért sem a határai, sem a benne lévő tagek
+    nem törnek sort és nem tesznek szóközt (`vi<div style="display:none">x</div>agra` → `viagra`; a rejtett `<br>` és `<hr>` sem tör),
+    de a nyitott `<p>`-t a rejtett blokk is lezárja. Minden más módon rejtett elem (`visibility`, `font-size`, `opacity`, `max-height`,
+    `mso-hide`) helyet foglal, tehát ugyanúgy tör sort, mint a látható: `A<div style="font-size:0"><span style="font-size:14px">B` → `A\nB`.
+  - A sosem megjelenő `style`, `script`, `title`, `meta`, `link`, `base` tagek nem választják szét a szót (`INLINE_TAGS`).
   - Kivétel a levél eleji (még látható szöveg előtti) rejtett "preheader" (`display:none` / `visibility:hidden`), ami `[...]` közé téve
     bekerül, összesen legfeljebb 2000 bájt; a hosszabb, szűrők ellen betett töltelékszöveg kimarad.
   - MS Teams `signedadaptivecard` rejtett base64 adat kihagyva.
@@ -317,6 +323,12 @@ A (whitespace nélküli, kisbetűs) tag utolsó `font-size:` értéke px-re vál
 `10%`…); egység nélkül csak a `0` számít (a nem nulla egység nélküli érték érvénytelen CSS, látható), ismeretlen egység (`vw`…) látható.
 
 - `tag`: `bytes` → **Visszatérés:** `bool`
+
+### `max_height_hidden(tag)`
+A tag utolsó `max-height:` értéke nulla-e, mértékegységgel vagy anélkül (`0`, `0px`, `0.0px`, `0!important`). A `0.5em` nem nulla, a `0%`
+pedig általában hatástalan (a szülő magassága nincs megadva), ezért ezek nem számítanak rejtettnek. Az `overflow:hidden` meglétét nem vizsgálja.
+
+- `tag`: `bytes` (whitespace nélküli, kisbetűs tag); csak akkor hívódik, ha `b'max-height:' in tag`. → **Visszatérés:** `bool`
 
 ### `opacity_hidden(tag)`
 Az `opacity` alapú elrejtés: a tagban (CSS szerint az utolsó) `opacity:` értéke 0.5 alatt van-e (a `%` alak is).

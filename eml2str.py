@@ -718,7 +718,8 @@ def _nl_count(m):
     s=m.group()
     return b'\n'*(s.count(b'<BR>')+(2 if b'<P>' in s else 1 if b'<B>' in s else 0))
 INLINE_TAGS={'wbr','span','a','b','i','u','em','strong','abbr','font','s','strike','small','big','tt','sub','sup','code','kbd',
-    'samp','var','cite','q','dfn','mark','ins','del','bdi','bdo','time','data','label','nobr','acronym','blink','img','!','?'}
+    'samp','var','cite','q','dfn','mark','ins','del','bdi','bdo','time','data','label','nobr','acronym','blink','img','!','?',
+    'style','script','title','meta','link','base'}  # ezek sosem jelennek meg: vi<style>...</style>agra = viagra
 
 OPACITY_RE=re.compile(rb'opacity:([0-9]*\.?[0-9]+)(%?)')
 
@@ -751,10 +752,19 @@ def font_size_hidden(tag):  # csak akkor hivjuk, ha b'font-size:' in tag
     f=_FONTSIZE_PX.get(unit)
     return f is not None and v*f<=2
 
+# nulla magassagu elem: 0, 0px, 0.0px, 0!important (barmilyen mertekegyseg); a 0.5em nem nulla, a 0% pedig altalaban hatastalan
+# (a szulo magassaga nem adott), tehat lathato. Az utolso max-height szamit.
+MAXHEIGHT0_RE=re.compile(rb'max-height:0*\.?0+(?![0-9.%])')
+
+def max_height_hidden(tag):  # csak akkor hivjuk, ha b'max-height:' in tag
+    return MAXHEIGHT0_RE.match(tag,tag.rfind(b'max-height:')) is not None
+
 # Rejtett elem (display:none, visibility:hidden) teljes tartalmanak kihagyasa, DOM-fa nelkul: a html2text hs listaja csak a rejtett elemen
 # belul el, hs[0] maga a rejtett elem, utana a benne nyitott tagek. A rejtett resz vege: a rejtett elem zaro tagje; egy kivul nyitott
 # elem zaro tagje (lezaratlan <div> a cellaban); vagy egy olyan nyito tag, ami implicit lezarja (HIDE_ENDERS, a zaro tag elhagyhato).
 # Ketes esetben inkabb lathatonak vesszuk: egy atcsuszo rejtett szoveg kisebb baj, mint a szuro elol eltuno lathato szoveg.
+# Sortores a rejtett elemeknel (a bongeszo szerint): a display:none elemnek nincs doboza, a tagjei nem tornek sort (vi<div style="display:none">
+# x</div>agra = viagra), de a nyitott <p>-t lezarja; minden mas modon rejtett elem (visibility, font-size, opacity...) helyet foglal, tehat tor.
 HIDE_ENDERS={'p':P_CLOSERS|{'p'},'td':{'td','th','tr','tbody'},'th':{'td','th','tr','tbody'},'tr':{'tr','tbody'},'li':{'li'}}
 
 def html2text(data,debug=False,colors=None):
@@ -785,6 +795,7 @@ def html2text(data,debug=False,colors=None):
   tlen=0 #len(data[:p].strip())
   pre=False  # <pre> (PRE_TAGS) belsejeben vagyunk
   hs=[]      # a rejtett elem es a benne nyitott tagek (lasd HIDE_ENDERS), ures: nem vagyunk rejtett reszben
+  hbox=False # a rejtett elem helyet foglal (visibility:hidden), tehat a hatarai sortoresek
   plen=0     # a [...] kozott megtartott preheader eddigi hossza
   in_p=False # nyitott <p> (a P_CLOSERS blokk-elemek implicit lezarjak)
 
@@ -884,19 +895,26 @@ def html2text(data,debug=False,colors=None):
 
     hidden=False  # detect hidden text!
     sub=False     # az elem teljes tartalma rejtett, nem csak a kovetkezo tagig (a font-size nem oroklodik igy: a belso elem felulirhatja; az opacity ovatossagbol nem)
-    if tt>0 and b'style' in tag: # void elem (br, img, input...) es komment stilusa nem vonatkozik az utana allo szovegre
+    none=False    # display:none
+    nobox=bool(hs) # a tag nem jelenik meg (rejtett reszen belul van, vagy display:none): nem tor sort es nem tesz szokozt
+    if tt>=0 and b'style' in tag and not ttag in ('!','?'):
         tag=tag.translate(None,b' \t\n\r\x0b\x0c')  # minden whitespace torlese: display : none, display:\tnone, es a sortoressel szettort stilus is
-        sub= b'display:none' in tag or b'visibility:hidden' in tag.replace(b'backface-visibility',b'')  # a backface-visibility:hidden nem rejt el semmit
-        hidden= sub or (b'font-size:' in tag and font_size_hidden(tag)) or b'max-height:0p' in tag or b'mso-hide:all' in tag or (b'opacity:' in tag and opacity_hidden(tag))
+        none= b'display:none' in tag
+        if tt==0: nobox=nobox or none  # void elem (br, hr, img, input...): a stilusa csak onmagara vonatkozik, az utana allo szovegre nem
+        else:
+          sub= none or b'visibility:hidden' in tag.replace(b'backface-visibility',b'')  # a backface-visibility:hidden nem rejt el semmit
+          hidden= sub or (b'font-size:' in tag and font_size_hidden(tag)) or (b'max-height:' in tag and max_height_hidden(tag)) or b'mso-hide:all' in tag or (b'opacity:' in tag and opacity_hidden(tag))
     if hs:
         if tt>0:
-            if ttag in HIDE_ENDERS.get(hs[0],()) and not ('table' in hs or 'ul' in hs or 'ol' in hs): hs=[]  # implicit lezaras
+            if ttag in HIDE_ENDERS.get(hs[0],()) and not ('table' in hs or 'ul' in hs or 'ol' in hs): hs=[]; nobox=False  # implicit lezaras
+            elif in_p and hs[0] in ('span','label') and ttag in HIDE_ENDERS['p']: hs=[]; nobox=False  # <p><span rejtett>x<p>: a <p>-vel egyutt a span is lezarul
             elif len(hs)<200: hs.append(ttag)  # korlat: rosszindulatu, nagyon mely egymasba agyazasnal se legyen negyzetes
         elif tt<0:
             if ttag in hs:
                 while hs.pop()!=ttag: pass  # a benne lezaratlanul maradt tagekkel egyutt
-            elif hs[0] in INLINE_TAGS or not (ttag in INLINE_TAGS or ttag=='p'): hs=[]  # kivul nyitott elem zarodik (blokkot a </b>, </p> nem zar le)
-    if sub and not hs: hs=[ttag]
+                if not hs: nobox=not hbox   # a rejtett elem sajat zaro tagje
+            elif hs[0] in INLINE_TAGS or not (ttag in INLINE_TAGS or ttag=='p'): hs=[]; nobox=False  # kivul nyitott elem zarodik (blokkot a </b>, </p> nem zar le)
+    if sub and not hs: hs=[ttag]; hbox=not none; nobox=none
     if hs: hidden= hs[0] not in ('table','tbody','tr') or 'td' in hs or 'th' in hs  # a cellan kivuli szoveget a bongeszo kiemeli a tablazatbol: lathato
 
     if debug:
@@ -912,6 +930,19 @@ def html2text(data,debug=False,colors=None):
     txt=data[q:p]
 #    print(q,p,tt,ttag,txt) # debug
 
+    if nobox:
+        if in_p and tt>=0 and ttag in HIDE_ENDERS['p']: text+=[b'<P>']; in_p=False  # a nem latszo blokk is lezarja a nyitott <p>-t
+        elif not hs and tt<0 and plen and tlen==0 and not ttag in INLINE_TAGS: text+=[b'<B>']  # a [preheader] blokk utan uj sor
+    elif ttag=='br': text+=[b'<BR>']  # sortores (a </br>-t a HTML5 is <br>-kent ertelmezi)
+    elif ttag=='p': text+=[b'<P>']; in_p=tt>0  # bekezdeshatar: ures sor (a zaro </p> es az implicit lezaras <p>a<p>b is)
+    elif ttag in BLOCK_TAGS:
+        if in_p and tt>=0 and ttag in P_CLOSERS: text+=[b'<P>']; in_p=False  # a nyito blokk-tag implicit lezarja a <p>-t
+        else: text+=[b'<B>']  # blokkhatar: sortores
+    else:
+        # inline (phrasing) elemek es a kommentek nem torik meg a szot: vi<!-- x -->agra = viagra, acco<wbr>unt, acco<img src=1px>unt,
+        # x<sup>2</sup>; minden mas tag (blokkok, listaelemek, cellak, form-vezerlok, ruby rt/rp...) szokozt tesz
+        if not ttag in INLINE_TAGS: text+=[b' ']
+
     if hidden:
             if b'signedadaptivecard' in tag: continue # ms teams hidden base64 data!!!
 #            if b'display:none' in tag and len(text.strip())==0:
@@ -921,15 +952,6 @@ def html2text(data,debug=False,colors=None):
 #                if len(txt.strip())>=3: text+=[b'{{'+txt+b'}}'] # hidden text
             continue
 
-    if ttag=='br': text+=[b'<BR>']  # sortores (a </br>-t a HTML5 is <br>-kent ertelmezi)
-    elif ttag=='p': text+=[b'<P>']; in_p=tt>0  # bekezdeshatar: ures sor (a zaro </p> es az implicit lezaras <p>a<p>b is)
-    elif ttag in BLOCK_TAGS:
-        if in_p and tt>=0 and ttag in P_CLOSERS: text+=[b'<P>']; in_p=False  # a nyito blokk-tag implicit lezarja a <p>-t
-        else: text+=[b'<B>']  # blokkhatar: sortores
-    else:
-        # inline (phrasing) elemek es a kommentek nem torik meg a szot: vi<!-- x -->agra = viagra, acco<wbr>unt, acco<img src=1px>unt,
-        # x<sup>2</sup>; minden mas tag (blokkok, listaelemek, cellak, form-vezerlok, ruby rt/rp...) szokozt tesz
-        if not ttag in INLINE_TAGS: text+=[b' ']
     if pre:  # a sorvegek sortoresek; a nyito tag utani elso sorveg a HTML szerint nem szamit
         if tt>0 and ttag in PRE_TAGS: txt=txt[2:] if txt[:2]==b'\r\n' else txt[1:] if txt[:1]==b'\n' else txt
         txt=txt.replace(b'\n',b'<BR>')
