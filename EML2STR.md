@@ -177,8 +177,13 @@ A callbacknek átadott `eml` dict kulcsai: `_fpos` (a levél kezdete), `_from` (
 sor), `_hsize` (fejlécméret, ha volt a fejléc után üres sor), `_attach` (`True`, ha van `Content-Disposition: attachment` sor a törzsben), valamint
 a `keephdrs` szerinti fejlécek nyers (nem RFC2047-dekódolt) `str` értékkel.
 
-**Visszatérés:** `int` – a végpozíció (az indításkori fájlméret); a fájlpozíciót is ide állítja. Inkrementális
-feldolgozáshoz: a következő hívás `f.seek(ezzel)` után csak az azóta hozzáírt leveleket olvassa.
+Ha a callback kifejezetten `False`-t ad vissza, az olvasás az adott levél után megáll.
+`None` (például `return` nélküli callback) és `True` esetén folytatódik; csak a konkrét
+`False` érték állítja meg, más falsy érték, például `0`, nem.
+
+**Visszatérés:** `int` – a következő levél kezdőpozíciója, vagy teljes beolvasásnál az indításkori
+fájlméret; a fájlpozíciót is ide állítja. A következő hívás innen folytatja. Így a callbackkel
+darabszámra is korlátozható az olvasás, kivétel vagy `sys.exit()` nélkül.
 
 Működés: `mmap`-pel képezi le a fájlt (csak a ténylegesen olvasott lapok töltődnek be), a leveleket `find()`-dal vágja
 szét, és soronként csak a fejléceket dolgozza fel (a törzset nem járja be). Megkötések:
