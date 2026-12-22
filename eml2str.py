@@ -751,6 +751,12 @@ def font_size_hidden(tag):  # csak akkor hivjuk, ha b'font-size:' in tag
     f=_FONTSIZE_PX.get(unit)
     return f is not None and v*f<=2
 
+# Rejtett elem (display:none, visibility:hidden) teljes tartalmanak kihagyasa, DOM-fa nelkul: a html2text hs listaja csak a rejtett elemen
+# belul el, hs[0] maga a rejtett elem, utana a benne nyitott tagek. A rejtett resz vege: a rejtett elem zaro tagje; egy kivul nyitott
+# elem zaro tagje (lezaratlan <div> a cellaban); vagy egy olyan nyito tag, ami implicit lezarja (HIDE_ENDERS, a zaro tag elhagyhato).
+# Ketes esetben inkabb lathatonak vesszuk: egy atcsuszo rejtett szoveg kisebb baj, mint a szuro elol eltuno lathato szoveg.
+HIDE_ENDERS={'p':P_CLOSERS|{'p'},'td':{'td','th','tr','tbody'},'th':{'td','th','tr','tbody'},'tr':{'tr','tbody'},'li':{'li'}}
+
 def html2text(data,debug=False,colors=None):
   warning=''
   indent=0
@@ -778,6 +784,8 @@ def html2text(data,debug=False,colors=None):
   text=[data[:p]] if p>0 else []  # initial text before 1st tag
   tlen=0 #len(data[:p].strip())
   pre=False  # <pre> (PRE_TAGS) belsejeben vagyunk
+  hs=[]      # a rejtett elem es a benne nyitott tagek (lasd HIDE_ENDERS), ures: nem vagyunk rejtett reszben
+  plen=0     # a [...] kozott megtartott preheader eddigi hossza
   in_p=False # nyitott <p> (a P_CLOSERS blokk-elemek implicit lezarjak)
 
   if debug:
@@ -875,9 +883,21 @@ def html2text(data,debug=False,colors=None):
       p=data.find(b'<',p+1) # skip this < and find next one
 
     hidden=False  # detect hidden text!
-    if b'style' in tag: # detect hidden text!
+    sub=False     # az elem teljes tartalma rejtett, nem csak a kovetkezo tagig (a font-size nem oroklodik igy: a belso elem felulirhatja; az opacity ovatossagbol nem)
+    if tt>0 and b'style' in tag: # void elem (br, img, input...) es komment stilusa nem vonatkozik az utana allo szovegre
         tag=tag.translate(None,b' \t\n\r\x0b\x0c')  # minden whitespace torlese: display : none, display:\tnone, es a sortoressel szettort stilus is
-        hidden= b'display:none' in tag or (b'font-size:' in tag and font_size_hidden(tag)) or b'max-height:0p' in tag or b'mso-hide:all' in tag or (b'opacity:' in tag and opacity_hidden(tag))
+        sub= b'display:none' in tag or b'visibility:hidden' in tag.replace(b'backface-visibility',b'')  # a backface-visibility:hidden nem rejt el semmit
+        hidden= sub or (b'font-size:' in tag and font_size_hidden(tag)) or b'max-height:0p' in tag or b'mso-hide:all' in tag or (b'opacity:' in tag and opacity_hidden(tag))
+    if hs:
+        if tt>0:
+            if ttag in HIDE_ENDERS.get(hs[0],()) and not ('table' in hs or 'ul' in hs or 'ol' in hs): hs=[]  # implicit lezaras
+            elif len(hs)<200: hs.append(ttag)  # korlat: rosszindulatu, nagyon mely egymasba agyazasnal se legyen negyzetes
+        elif tt<0:
+            if ttag in hs:
+                while hs.pop()!=ttag: pass  # a benne lezaratlanul maradt tagekkel egyutt
+            elif hs[0] in INLINE_TAGS or not (ttag in INLINE_TAGS or ttag=='p'): hs=[]  # kivul nyitott elem zarodik (blokkot a </b>, </p> nem zar le)
+    if sub and not hs: hs=[ttag]
+    if hs: hidden= hs[0] not in ('table','tbody','tr') or 'td' in hs or 'th' in hs  # a cellan kivuli szoveget a bongeszo kiemeli a tablazatbol: lathato
 
     if debug:
       html+=[_c(ttag if in_block and ttag in colors else '_hidden' if hidden else '_text',_debug_shorten(data[q:p].rstrip()))+b'\n']
@@ -895,8 +915,8 @@ def html2text(data,debug=False,colors=None):
     if hidden:
             if b'signedadaptivecard' in tag: continue # ms teams hidden base64 data!!!
 #            if b'display:none' in tag and len(text.strip())==0:
-            if b'display:none' in tag and tlen==0:
-                if len(txt.strip())>=3: text+=[b'['+txt+b'] '] # preview header  https://responsivehtmlemail.com/html-email-preheader-text/
+            if hs and tlen==0 and plen+len(txt)<=2000:  # a hosszu toltelekszoveg nem preheader
+                if len(txt.strip())>=3: plen+=len(txt); text+=[b'['+txt+b'] '] # preview header  https://responsivehtmlemail.com/html-email-preheader-text/
 #            else:
 #                if len(txt.strip())>=3: text+=[b'{{'+txt+b'}}'] # hidden text
             continue

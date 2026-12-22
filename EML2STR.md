@@ -41,6 +41,7 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `INLINE_TAGS` | `set[str]` | A `html2text()` soron belüli tagjei, amik nem törik meg a szót (nem kerül szóköz a helyükre); lásd ott. |
 | `PRE_TAGS` | `set[str]` | A `html2text()` whitespace-megőrző elemei (`pre`, `textarea`, `listing`, `xmp`): bennük a sorvég sortörés; lásd ott. |
 | `BLOCK_TAGS`, `P_CLOSERS` | `set[str]` | A `html2text()` blokk-elemei (nyitó és záró tagjuk sortörés) és közülük azok, amelyek nyitó tagja implicit lezárja a `<p>`-t; lásd ott. |
+| `HIDE_ENDERS` | `dict[str, set[str]]` | A `html2text()` rejtett elemeihez: elem → azok a nyitó tagek, amelyek implicit lezárják (`p`, `td`, `th`, `tr`, `li`; a záró tagjuk elhagyható); lásd ott. |
 | `_NL_RE`, `_nl_count()` | `re.Pattern`, függvény | A `html2text()` sortörés-jelölőinek (`<BR>`, `<P>`, `<B>`) futama → sortörések száma: a `<BR>`-ek száma + 2, ha van `<P>`, különben 1, ha van `<B>`. |
 | `LINK_ATTRS` | `dict[str, str]` | HTML tag → attribútum, amiből URL-t kell kinyerni (`a/href`, `iframe/src`, `form/action`, …). |
 | `TAG_END_RE` | `re.Pattern` | A tag végének keresése a HTML5 tokenizer szerint (lásd `html2text()`). |
@@ -246,7 +247,7 @@ Saját, gyors, toleráns HTML → szöveg konverter (bájt szinten dolgozik, a k
 |---|---|---|
 | `data` | `bytes` | HTML forrás. |
 | `debug` | `bool` | Ha `True`, egy tagenként tördelt, behúzott, pozíciókkal és warningokkal annotált HTML listát is visszaad. A 64 karakternél hosszabb beágyazott base64 adatot (`data:…;base64,…` URI-k, pl. képek) `base64,{N bytes base64 data}` alakra rövidíti (`DEBUG_B64_RE`); a kinyert szöveget ez nem érinti. |
-| `colors` | `dict[str, bytes]` | Csak `debug=True` esetén: a debug HTML részeinek jelölése a megjelenítő saját kódjaival (pl. ANSI escape a `less -R`-hez). Kulcsok: bármelyik tagnév (`script`, `style`, `img`, …: annak a nyitó/záró tagje, a kihagyott blokkoknál – `script`, `style`, `title`, `svg`, `annotation` – a tartalma is), és a saját, `_` kezdetű kulcsok: `_comment` (`<!-- -->`), `_tag` (a nem nevesített tagok), `_text` (a tagok közti, a kinyert szövegbe kerülő szöveg), `_hidden` (a rejtettnek ítélt, a szövegből kimaradó rész: `display:none`, `font-size:0/1px`, `max-height:0`, `mso-hide:all`, `opacity` < 0.5; a preview-header és a `signedadaptivecard` adat is), `_warn` (a `<!> \|` sorok), `_reset` (minden jelölt darab után, és `colors` megadásakor a kimenet elején is). Hiányzó kulcs: az a rész jelöletlen marad. A `debug=False` utat nem érinti. |
+| `colors` | `dict[str, bytes]` | Csak `debug=True` esetén: a debug HTML részeinek jelölése a megjelenítő saját kódjaival (pl. ANSI escape a `less -R`-hez). Kulcsok: bármelyik tagnév (`script`, `style`, `img`, …: annak a nyitó/záró tagje, a kihagyott blokkoknál – `script`, `style`, `title`, `svg`, `annotation` – a tartalma is), és a saját, `_` kezdetű kulcsok: `_comment` (`<!-- -->`), `_tag` (a nem nevesített tagok), `_text` (a tagok közti, a kinyert szövegbe kerülő szöveg), `_hidden` (a rejtettnek ítélt, a szövegből kimaradó rész: a `display:none` / `visibility:hidden` elemek teljes tartalma, `font-size` ≤ 2px, `max-height:0`, `mso-hide:all`, `opacity` < 0.5; a preview-header és a `signedadaptivecard` adat is), `_warn` (a `<!> \|` sorok), `_reset` (minden jelölt darab után, és `colors` megadásakor a kimenet elején is). Hiányzó kulcs: az a rész jelöletlen marad. A `debug=False` utat nem érinti. |
 
 **Visszatérés:**
 - `debug=False`: `bytes` – a szöveg.
@@ -270,12 +271,26 @@ Jellemzők:
   olvasója lát. `debug` módban a hibás helyen álló idézőjelekre warning íródik.
 - `<style>`, `<script>`, `<title>`, `<svg>`, `<annotation>` blokkok és HTML kommentek kihagyása, CDATA kezelése.
   Lezáratlan komment (`<!--` után nincs `-->`): az első `>`-ig tart.
-- Rejtett szöveg felismerése a `style`-t tartalmazó tagokban (a vizsgálat előtt a tagból minden whitespace törlődik,
+- Rejtett szöveg felismerése a `style`-t tartalmazó nyitó tagokban (a vizsgálat előtt a tagból minden whitespace törlődik,
   így a `display : none`, `display:\tnone` és a sortöréssel szétvágott – pl. a Postfix 990 karakteres tördelése miatt
-  `font-s\n ize:1px` – stílus is felismerődik): `display:none`, `font-size` legfeljebb 2 px (`font_size_hidden()`: az utolsó érték, px-re váltva; egység nélkül csak a `0`), `max-height:0p…`,
-  `mso-hide:all`, `opacity` 0.5 alatt (`opacity_hidden()`). A tag utáni szöveg (a következő tagig) kimarad;
-  kivétel a levél eleji (még szöveg előtti) rejtett "preheader", ami `[...]` közé téve bekerül.
-  MS Teams `signedadaptivecard` rejtett base64 adat kihagyva.
+  `font-s\n ize:1px` – stílus is felismerődik):
+  - `display:none`, `visibility:hidden` (a `backface-visibility:hidden` nem): az elem **teljes tartalma** kimarad, a benne lévő tagekkel együtt.
+    DOM-fa nélkül működik: egy lista (`hs`) csak a rejtett elemen belül követi a nyitott tageket. A rejtett rész vége: a rejtett elem
+    záró tagje; egy kívül nyitott elem záró tagje (pl. lezáratlan `<div>` a cellában: `</td>`; blokk-elemet a soron belüli tagek
+    zárója és a `</p>` nem zár le); vagy egy nyitó tag, ami implicit lezárja (`HIDE_ENDERS`). Lezáratlan elemnél a data végéig tart, mint a
+    böngészőkben. Kétes esetben inkább láthatónak veszi a szöveget. A rejtett `<table>` / `<tbody>` / `<tr>` cellán kívüli
+    szövege látható marad, mert a böngésző kiemeli a táblázatból. A lista legfeljebb 200 elemű (rosszindulatúan mély egymásba ágyazás ellen).
+  - `font-size` legfeljebb 2 px (`font_size_hidden()`: az utolsó érték, px-re váltva; egység nélkül csak a `0`), `max-height:0p…`,
+    `mso-hide:all`, `opacity` 0.5 alatt (`opacity_hidden()`): csak a tag utáni szöveg marad ki, a következő tagig (a betűméretet a belső
+    elem felülírhatja, a többit óvatosságból nem örökíti).
+  - Void elemek (`br`, `img`, `hr`, `input`…), kommentek és záró tagek stílusa nem számít: az utánuk álló szöveg látható
+    (`<img style="display:none">szöveg` → `szöveg`).
+  - Kivétel a levél eleji (még látható szöveg előtti) rejtett "preheader" (`display:none` / `visibility:hidden`), ami `[...]` közé téve
+    bekerül, összesen legfeljebb 2000 bájt; a hosszabb, szűrők ellen betett töltelékszöveg kimarad.
+  - MS Teams `signedadaptivecard` rejtett base64 adat kihagyva.
+  - Nem ismeri fel a CSS-osztállyal (`<style>` blokkból), a `hidden` attribútummal és a háttérrel azonos színnel rejtett szöveget.
+
+  Kb. 450 valódi HTML-vázon a böngészővel (`innerText`) összevetve a kiszivárgó rejtett szöveg 189 ezer karakterről 184-re csökkent.
 - Sortörések a böngésző megjelenítése (Chrome `innerText`) szerint, 59 mintán ellenőrizve: a `<br>` mindig egy sortörés (több `<br>`
   több üres sor; a `</br>`-t a HTML5 is `<br>`-ként értelmezi); a blokk-elemek (`BLOCK_TAGS`: `div`, `table`, `tr`, `ul`, `li`, `h1`–`h6` (a `tag_type()` szerint `h`),
   `hr`, `form`, `blockquote`, `pre`…) nyitó és záró tagje blokkhatár, ami egy sortörés, a `<p>`-é kettő (üres sor; a záró `</p>` és az
@@ -584,6 +599,10 @@ Az `eml2str()` Rust portja az `eml2str-rs/` könyvtárban van, Python-modulként
 Python változatéval, kivéve néhány CJK kódlapú szélső esetet; részletek, fordítás és benchmark:
 `eml2str-rs/README.md`. A `deepspam4.py` a Rust modult használja, ha megtalálja.
 Ha az `eml2str.py` `eml2str()`-t érintő részei változnak, a Rust oldalt is módosítani kell.
+
+> **Jelenlegi eltérés (2026-12-22):** a rejtett elemek teljes tartalmának kihagyása (`HIDE_ENDERS`, lásd `html2text()`) egyelőre csak a
+> Python változatban van meg, a Rust port a régi viselkedést adja (csak a következő tagig rejt, void elemek és kommentek stílusa után is).
+> A Python változat kikényszerítése a `deepspam4.py`-ban: `DEEPSPAM_EML2STR=python`.
 
 ## Tipikus használat
 
