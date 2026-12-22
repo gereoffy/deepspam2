@@ -1387,6 +1387,7 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
 # mmap-pel dolgozik: a leveleket find()-dal vagja szet, soronkent csak a fejleceket nezi (a torzset nem jarja be).
 # Az indulaskori fajlmeretig olvas; ami kozben hozzairodik, azt a kovetkezo hivas latja. A fajlt futas kozben nem
 # szabad csonkolni (a lekepezett, de megszunt resz olvasasa SIGBUS-t okoz).
+# A callback kifejezett False visszaterese a kovetkezo level elejen megallitja az olvasast.
 def readfolder(f,do_eml,keephdrs=['from','subject','x-deepspam','x-grey-ng'],getraw=False):
   start=f.tell()
   size=os.fstat(f.fileno()).st_size
@@ -1435,12 +1436,13 @@ def readfolder(f,do_eml,keephdrs=['from','subject','x-deepspam','x-grey-ng'],get
       nxt=data.find(b'\nFrom ',hend-1) if blank else -1
       end=nxt+1 if nxt>=0 else size
       if not getraw and blank and data.find(b'\nContent-Disposition: attachment',hend-1,end)>=0: eml['_attach']=True
-      do_eml(eml,data[pos:end] if getraw else end-pos)
+      proceed=do_eml(eml,data[pos:end] if getraw else end-pos)
       pos=end
+      if proceed is False: break
   finally:
     data.close()
-  f.seek(size)
-  return size # folder file size
+  f.seek(pos)
+  return pos # EOF, vagy a kovetkezo level eleje, ha a callback megallitotta
 
 
 
