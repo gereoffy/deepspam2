@@ -1572,7 +1572,9 @@ def ct_param(ct,key):
     return v
 
 
-from_re1=re.compile(r'^(?:(\"((?:\\.|[^\"])*?)\"\s*)|(.*?))\s*<([^>]*?)>$') # ("val\" ami"|vala mi) <emailcim>   -> \2|\3 <\4>
+# az idezett nevben a [^\"\\] agbol a backslash ki van zarva: kulonben a \\. aggal egyutt n backslash exponencialisan
+# sokfelekepp bomlik fel (idezojel + 40 backslash 11 masodpercre megallitotta a decode_from-ot)
+from_re1=re.compile(r'^(?:(\"((?:\\.|[^\"\\])*?)\"\s*)|(.*?))\s*<([^>]*?)>$') # ("val\" ami"|vala mi) <emailcim>   -> \2|\3 <\4>
 from_re2=re.compile(r'^(.*?)([^<>\")\s]*@[-.a-zA-Z0-9]*)\s*(\(.*\))?') # \1 emailcim (\3)   -> \3|\1 <\2>
 
 # split From: header to Address and Name part (does not decode)
