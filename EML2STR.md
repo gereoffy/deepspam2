@@ -55,6 +55,9 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `VOCAB_SPLIT_RE` | `re.Pattern` | A `vocab_split()` szó-tokenje: `isalnum` karakterek, ASCII számjegy után a `: - / .` is. |
 | `hdr_re` | `re.Pattern` | RFC 2047 encoded-word (`=?charset?Q|B?...?=`) felismerése. |
 | `MBOX_HDR_RE` | `re.Pattern` | Fejlécsor eleje (`Név:`) a `readfolder()` levélhatár-felismeréséhez. |
+| `B64_START_RE`, `B64_BREAK_RE`, `NOT_B64_RE`, `NOT_HEX_RE`, `NOT_TEXT_RE`, `QP_HEX_RE`, `QP_SOFT_RE`, `RAW_MAIL_RE` | `re.Pattern` | A jelöletlen base64 / QP felismerése az `undo_transfer()`-ben. |
+| `PDF_RE`, `RTF_RE`, `PDF_B64_RE`, `RTF_B64_RE` | `re.Pattern` | A PDF (`%PDF-1`) és az RTF (`{\rtf`) kezdete, nyersen és base64-ben; lásd `fix_type()`. |
+| `QP_WIDE_RE` | `re.Pattern` | A hibás, 3 jegyű QP kód (`=151` → `ő`) nyoma a dekódolt szövegben: 0x10–0x17 vezérlőkód + hexa számjegy; lásd `text_payload()`. |
 | `MIXED_MIN` | `int` | Ennyi karaktertől (500) válthatja le egy `multipart/mixed` későbbi sima szöveges tagja az elsőt; lásd `eml2str()`. |
 | `MAX_MIME_DEPTH` | `int` | A MIME-fa legnagyobb mélysége (10): ennél mélyebben a `parse_eml()` a multipart / message részeket nem bontja tovább. |
 | `param_re` | `re.Pattern` | RFC 2231 paraméternév-utótag (`*`, `*N`, `*N*`) felismerése (`rfc2231_decode()`). |
@@ -88,9 +91,11 @@ A modul fő belépési pontja: nyers e-mailből kinyeri a "legjobb" szöveges t�
 > a deepspam2 így várja.
 
 Működés: `parse_eml(decode='lazy')`-val MIME-fát épít (legfeljebb `MAX_MIME_DEPTH` = 10 szint mélyen), bejárja a leveleket (leaf part-okat), és a
-nem-csatolmány `text/*`, `application/ics`, TNEF és RTF részeket `get_payload()`-dal (transfer-decoding) és
+nem-csatolmány `text/*`, `application/ics`, TNEF és RTF részeket (a rosszul jelölt PDF / RTF típusát előbb a `fix_type()` javítja) `text_payload()`-dal (transfer-decoding, a jelöletlen base64 / QP is) és
 `decode_payload()`-dal dekódolja. A többi rész (képek, zip, egyéb csatolmányok) base64 / QP dekódolása így el sem
 készül, ami csatolmány-nehéz leveleknél jelentős gyorsulás; az eredmény ugyanaz, mint `decode=True`-val.
+Az a csatolmány, amelyet csak a `fix_type()` ismert fel RTF-nek (pl. `.doc`), nem kerül a szövegbe: többnyire kártevő, és a csali szövege
+kiszorítaná a levelet.
 Heurisztika a választáshoz: a HTML / TNEF rész előnyt élvez (>20 karakter; de ha egyetlen betű vagy szám sincs benne, pl. csak `&nbsp;`
 vagy kép, akkor nem írja felül a már meglévő szöveget), egy későbbi rész
 felülírja az eddigit, ha legalább fele olyan hosszú, és a SpamAssassin riport ("Spam detection
@@ -133,6 +138,8 @@ Az első pár: `"RAW message: N bytes"` ↔ a teljes nyers levél. Utána MIME r
 | ha van fájlnév | típussor | a nyers rész (fejléccel együtt) |
 | | `disposition: fájlnév` sor | a dekódolt payload (vagy a nyers rész) |
 | ha van kinyert szöveg, és eltér a payloadtól | `Extracted text: <karakter>/<bájt>` | a kinyert szöveg UTF-8 bájtokként; HTML/XML résznél a felesleges szóközök nélkül, és az üres sorokból legfeljebb egy marad egymás után (a bekezdések tagolása megmarad, a 20–30 üres sor nem) |
+
+A payload itt is a `text_payload()` eredménye: a jelöletlen base64 / QP szöveg dekódolva látszik, a rosszul jelölt PDF / RTF pedig a javított típussal.
 
 HTML / XML résznél a payload blokk a `html2text(debug=True)` által "prettify"-olt, annotált HTML, a `colors` szerint jelölve, és a rész charsetje szerint UTF-8-ra átkódolva (`safe_decode`), hogy a néző ékezetesen mutassa; a sorok elején álló pozíciók a nyers bájtokra vonatkoznak.
 
@@ -177,6 +184,29 @@ A `parse_eml(decode='lazy')` által adott rész transfer-decoded törzse.
 - `eml`: `dict` (egy `parse_eml()` rész)
 - **Visszatérés:** `bytes | None` – ha még nincs `"payload"`, de van `"_body"`, dekódolja (`decode_body()`) és el is
   tárolja; `decode=True`-val épített részeknél a meglévő `"payload"`-ot adja.
+
+### `fix_type(eml)`
+A rész `"ctyp"` mezőjét a tartalom eleje alapján `application/pdf`-re vagy `application/rtf`-re javítja, ha az biztosan PDF vagy RTF.
+Minden más típust békén hagy (pl. a csatolt forráskód az marad, aminek jelölték).
+
+- `eml`: `dict` (egy `parse_eml()` rész)
+- **Visszatérés:** nincs, a rész dictjét módosítja.
+
+Az `eml2str()` minden részre meghívja. `decode='lazy'` esetén sem dekódol: base64-nél a PDF / RTF kezdetének base64 alakját keresi.
+
+### `text_payload(eml)`
+Mint a `get_payload()`, de a `text/*` részeknél a jelöletlen vagy hibásan jelölt base64 / QP kódolást is feloldja (`undo_transfer()`).
+
+- `eml`: `dict` (egy `parse_eml()` rész)
+- **Visszatérés:** `bytes | None` – `None` akkor is, ha a szövegnek jelölt rész jelöletlen base64-ként kódolt bináris adat (pl. kép); a dekódolt
+  adat ilyenkor is a `"payload"`-ba kerül, a típus nem változik.
+
+A típust is javítja (`fix_type()`), a feloldott kódolás után is. A PDF-et az `eml2str()` nem teszi a szövegbe, de a dekódolt `"payload"` később egy
+PDF-feldolgozónak átadható.
+
+A `quoted-printable` kódolású szövegben a hibás, 3 jegyű kódokat is javítja: egyes spammerek a 255 feletti Unicode kódot is `%02X`-szel írják ki, így az
+`ő` (`U+0151`) `=151` lesz, amit a QP dekóder `\x15` + `1`-nek olvas. A 0x10–0x17 vezérlőkód + hexa számjegy párokból ezért a megfelelő
+(`U+0100`–`U+017F`) betű lesz, UTF-8-ban. A `decode_body()` ezt nem teheti meg, mert nem ismeri a típust, és a bináris csatolmányokat is átírná.
 
 ### `header_end(data, p, pend)`
 A fejléc vége a `data[p:pend]`-ben, egyetlen menetben (a sorvégeken lépkedve).
@@ -264,6 +294,24 @@ Content-Transfer-Encoding dekódolás.
 
 **Visszatérés:** `bytes` – dekódolt adat; hiba vagy ismeretlen kódolás esetén az eredeti `data`
 (és egy `print()` üzenet).
+
+### `undo_transfer(data)`
+Hiányzó, hibás vagy többszörös Content-Transfer-Encoding: magából a szövegből ismeri fel a base64 / QP kódolást, és feloldja
+(legfeljebb 3 egymásba ágyazott szintig).
+
+- `data`: `bytes` – a (`decode_body()` által már dekódolt) szöveges törzs
+- **Visszatérés:** `bytes` – a dekódolt szöveg, vagy változatlanul a `data`, ha nem biztosan kódolt
+
+Csak akkor dekódol, ha a **teljes** szöveg kódolt; a szövegbe másolt tanúsítvány, kulcs, URL vagy elszórt `=nn` érintetlen marad:
+- **base64:** a szerkezet dönt: az első szó legalább 24 karakter, az egész csak base64 karakterekből és whitespace-ből áll. Ha több sorból
+  áll, és a sorok (az utolsó kivételével) egyforma, legalább 40 karakter hosszúak, mindig dekódolja; az eredmény bináris is lehet. Egyetlen sornál,
+  egyenetlen vagy rövid soroknál és csak hexa számjegyeknél (kód, hash, kulcs is lehet) csak akkor, ha szöveg jön ki belőle: érvényes UTF-8,
+  vagy legalább 3/4 része ASCII. A PDF mindig dekódolódik. A régi sendmail `!` + sorvég + szóköz sortördelését kiveszi.
+- **Szöveg vagy bináris:** a dekódolt szövegben a 32 alatti kódok közül csak TAB, LF és CR lehet (a végéről a NUL bájtok lekerülnek), különben
+  bináris. Ez csak az itt felismert kódolás eredményére vonatkozik: a rendesen jelölt szövegekben előfordul elszórt vezérlőkarakter.
+- **QP:** legalább 3 `=3D` és 2 `=` végű sor van benne, az `=` jelek legalább fele QP-kód vagy lágy sortörés, és az eredményben nincs
+  vezérlőkarakter. Ha a szövegben nyers levélfejléc van (`=?utf-8?Q?…`, `Received:`, `Return-Path:` sor, pl. visszapattanó levélben),
+  nem nyúl hozzá, mert annak csak egy része QP.
 
 ### `html2text(data, debug=False, colors=None)`
 Saját, gyors, toleráns HTML → szöveg konverter (bájt szinten dolgozik, a karakterkódolás ekkor még nincs feloldva).

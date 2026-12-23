@@ -1128,13 +1128,18 @@ def eml2str(msg,ds2=False):
   tpath=()  # a text-et ado resz utvonala
   thtml=False # es html-e
   for p,path in walk(msg):
+    ctyp0=p["ctyp"]
+    fix_type(p)
     ctyp=p["ctyp"]
     disp=p["disp"]
     charset=p["charset"]
     fnev=p["name"]
 #    print((ctyp,charset,disp,fnev))
-    if (ctyp.split('/')[0]=="text" and disp!="attachment") or ctyp=="application/ics" or (ctyp=="application/ms-tnef" and tnef_support) or ctyp=="application/rtf":
-        data=get_payload(p)
+    if (ctyp.split('/')[0]=="text" and disp!="attachment") or ctyp=="application/ics" or (ctyp=="application/ms-tnef" and tnef_support) or (ctyp=="application/rtf" and (ctyp0==ctyp or disp!="attachment")):
+        # az atirt tipusu (.doc) RTF csatolmany nem: tobbnyire kartevo, a csali szovege kiszoritana a levelet
+        data=text_payload(p)
+        ctyp=p["ctyp"]  # a base64 alatt PDF / RTF is lehetett
+        if data is None or ctyp=="application/pdf": continue
         data=decode_payload(data,ctyp,charset)
 #        if not text or len(data)>20: text=data # a kesobbi szoveg vszinu jobb (html>text, delivery hibak utan csatolva az eredeti level, elol a spamassassin fejlece stb)
         html=ctyp in ["text/html","application/ms-tnef"]
@@ -1157,6 +1162,7 @@ def get_mimedata(eml,colors=None):
     def walker(msg,level=0):
 #        print(" "*(level*3), msg.is_multipart(), msg.get_content_type(), msg.get_content_charset(), msg.is_attachment(), msg.get_filename())
 #        s=" "*(level*3) + "Multi:"+str(msg.is_multipart())+"  "+str(msg.get_content_type())
+        pay=text_payload(msg)  # a ctyp-ot is javithatja
         ctyp=msg["ctyp"]
         cset=msg["charset"]
         s=" "*(level*3) + str(ctyp) # + str(msg.is_multipart())
@@ -1165,7 +1171,6 @@ def get_mimedata(eml,colors=None):
         raw=msg["raw"] # tupple of start-end position
         raw=eml[raw[0]:raw[1]]
         s+=" (%d) "%(len(raw))
-        pay=msg.get("payload",None)
         html=None
         if pay:
             s+="%d"%(len(pay))
@@ -1310,6 +1315,47 @@ def decode_body(data,encoding,binary=True):
     return data
 
 
+# Hianyzo, hibas vagy tobbszoros Content-Transfer-Encoding: a base64 / QP felismerese magabol a szovegbol, csak ha a TELJES szoveg
+# kodolt: a szovegbe masolt tanusitvany, kulcs, url vagy elszort =nn miatt nem nyul hozza. A base64-et a szerkezete alapjan ismeri fel,
+# az eredmeny binaris is lehet. Egyetlen sor, rovid vagy egyenetlen sorok es csak hexa szamjegyek eseten (kod, hash, kulcs is lehet)
+# viszont csak akkor dekodol, ha szoveg jon ki belole.
+B64_START_RE=re.compile(rb'\s*[A-Za-z0-9+/]{24,}={0,2}(?:!?\s|$)')
+B64_BREAK_RE=re.compile(rb'!\r?\n[ \t]')  # a regi sendmail igy tordeli a 990 karakternel hosszabb sorokat
+NOT_B64_RE=re.compile(rb'[^A-Za-z0-9+/]')
+NOT_HEX_RE=re.compile(rb'[^0-9A-Fa-f]')
+NOT_TEXT_RE=re.compile(rb'[\x00-\x08\x0b\x0c\x0e-\x1f]')  # dekodolt szovegben a vezerlokarakterek kozul csak TAB, LF, CR lehet
+QP_HEX_RE=re.compile(rb'=[0-9A-F]{2}')
+QP_SOFT_RE=re.compile(rb'[^=\r\n]=\r?\n')
+RAW_MAIL_RE=re.compile(rb'=\?[\w-]+\?[bqBQ]\?|\nReceived: |\nReturn-Path: ')  # beagyazott nyers level (pl. visszapattano): csak egy resze QP
+PDF_RE=re.compile(rb'\s*%PDF-\d')
+RTF_RE=re.compile(rb'\s*\{\\rtf')
+PDF_B64_RE=re.compile(rb'\s*JVBERi0')     # ugyanez base64-ben
+RTF_B64_RE=re.compile(rb'\s*e1xydG[Y-b]')
+
+def undo_transfer(data):
+    for _ in range(3):  # tobbszorosen is lehet kodolva
+        if B64_START_RE.match(data):
+            lines=B64_BREAK_RE.sub(b'',data).split()
+            s=b''.join(lines).rstrip(b'=')
+            if len(s)%4==1 or NOT_B64_RE.search(s): break
+            sure=len(lines)>1 and len(lines[0])>=40 and len(set(map(len,lines[:-1])))==1 and NOT_HEX_RE.search(s)
+            d=a2b_base64(s+b'==')
+            if NOT_TEXT_RE.search(d.rstrip(b'\0')): return d if sure or PDF_RE.match(d) else data
+            d=d.rstrip(b'\0')
+            if not sure:
+                try: d.decode('utf-8')
+                except UnicodeDecodeError:  # 8 bites kodlap: legalabb 3/4 resze ascii legyen
+                    if len(re.findall(rb'[ -~\s]',d))*4<len(d)*3: break
+        elif b'=3D' in data and (b'=\n' in data or b'=\r\n' in data) and data.count(b'=3D')>=3 and not RAW_MAIL_RE.search(data):
+            soft=len(QP_SOFT_RE.findall(data))
+            if soft<2 or data.count(b'=')>2*(soft+len(QP_HEX_RE.findall(data))): break  # az = jelek tobbsege QP legyen
+            d=a2b_qp(data)
+            if NOT_TEXT_RE.search(d): break
+        else: break
+        data=d
+    return data
+
+
 def header_end(data,p,pend):
     # a fejlec vege (abszolut pozicio): az elso ures sor utan, kulonben pend.
     # Egy menetben, a sorvegeken lepkedve: a ket kulon find() CRLF-es levelnel (ahol nincs \n\n) a resz vegeig
@@ -1329,6 +1375,33 @@ def get_payload(eml):
         data,hsize,pend=eml["_body"]
         eml["payload"]=decode_body(data[hsize:pend], eml["encoding"])
     return eml.get("payload")
+
+# a megadott tipus javitasa a tartalom eleje alapjan: csak a biztosan felismerheto PDF es RTF, minden mas tipus marad.
+# decode='lazy' eseten sem dekodol, a base64-ben is a kezdetet keresi.
+def fix_type(eml):
+    if "payload" in eml: data,p=eml["payload"],0
+    elif "_body" in eml: data,p=eml["_body"][:2]
+    else: return
+    b64="payload" not in eml and eml["encoding"]=="base64"
+    if (PDF_B64_RE if b64 else PDF_RE).match(data,p): eml["ctyp"]="application/pdf"
+    elif (RTF_B64_RE if b64 else RTF_RE).match(data,p): eml["ctyp"]="application/rtf"
+
+# Hibas QP: a 255 feletti unicode kodot is %02X-szel irtak ki, igy 3 jegyu lett: =151 (U+0151) -> \x15 es "1"
+QP_WIDE_RE=re.compile(rb'[\x10-\x17][0-9A-F]')
+
+# mint a get_payload(), de a text/* reszeknel a jeloletlen base64 / QP kodolast is feloldja, es a tipust is javitja (fix_type).
+# None: a szovegnek jelolt resz base64 kodolt binaris adat (a "payload" ekkor is a dekodolt adat, a tipusa nem valtozik)
+def text_payload(eml):
+    data=get_payload(eml)
+    fix_type(eml)
+    if data and eml["ctyp"].startswith("text/"):
+        if eml["encoding"]=="quoted-printable": data=eml["payload"]=QP_WIDE_RE.sub(lambda m: chr(int("%x"%m[0][0]+chr(m[0][1]),16)).encode("utf-8"),data)
+        d=undo_transfer(data)
+        if d is not data:
+            data=eml["payload"]=d
+            fix_type(eml)
+            if eml["ctyp"].startswith("text/") and NOT_TEXT_RE.search(d): return None
+    return data
 
 # a MIME-fa legnagyobb melysege: az ennel melyebben levo multipart / message reszeket nem bontjuk tovabb (sima
 # levelkent kezeljuk, a tartalmuk nem szoveg, igy az eml2str kihagyja). Valodi levelben 3-4 szintnel melyebb nincs;
