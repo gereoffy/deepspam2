@@ -90,7 +90,8 @@ Működés: `parse_eml(decode='lazy')`-val MIME-fát épít (legfeljebb `MAX_MIM
 nem-csatolmány `text/*`, `application/ics`, TNEF és RTF részeket `get_payload()`-dal (transfer-decoding) és
 `decode_payload()`-dal dekódolja. A többi rész (képek, zip, egyéb csatolmányok) base64 / QP dekódolása így el sem
 készül, ami csatolmány-nehéz leveleknél jelentős gyorsulás; az eredmény ugyanaz, mint `decode=True`-val.
-Heurisztika a választáshoz: a HTML / TNEF rész előnyt élvez (>20 karakter), egy későbbi rész
+Heurisztika a választáshoz: a HTML / TNEF rész előnyt élvez (>20 karakter; de ha egyetlen betű vagy szám sincs benne, pl. csak `&nbsp;`
+vagy kép, akkor nem írja felül a már meglévő szöveget), egy későbbi rész
 felülírja az eddigit, ha legalább fele olyan hosszú, és a SpamAssassin riport ("Spam detection
 software,…") mindig felülíródik. Ha találunk 200 karakternél hosszabb HTML/TNEF szöveget, leáll.
 

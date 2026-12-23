@@ -1094,8 +1094,9 @@ def decode_payload(data,ctyp="text/html",charset=None):
 
 
 # A multipart/mixed tagjai nem egymas valtozatai (mint az alternative-nal): a kesobbi szoveg altalaban alairas, levelezolista-lablec, reklam.
-# A related (1. tag: a level, utana a beagyazott kepek stb) es a signed (2. tag: a digitalis alairas) is ilyen: ott is az elso tag a level. Ezert az elso szoveget csak akkor valtja le, ha legalabb 2x olyan hosszu (pl. "szamla mellekelve" utan
-# maga a level), es sima szovegnel legalabb ennyi karakter (a lablecek rovid uzenetnel a 2x-es hatart is atlepik, de 500-nal rovidebbek).
+# A related (1. tag: a level, utana a beagyazott kepek stb) es a signed (2. tag: a digitalis alairas) is ilyen: ott is az elso tag a level.
+# Ezert az elso szoveget csak akkor valtja le, ha legalabb 2x olyan hosszu (pl. "szamla mellekelve" utan maga a level), es sima
+# szovegnel legalabb ennyi karakter (a lablecek rovid uzenetnel a 2x-es hatart is atlepik, de 500-nal rovidebbek).
 # Sima szoveg utan a HTML itt is elsobbseget kap, akkor is, ha rovidebb: ez tobbnyire hibasan mixed-nek jelolt alternative.
 MIXED_MIN=500
 
@@ -1139,7 +1140,10 @@ def eml2str(msg,ds2=False):
         if text.strip() and (thtml or not html) and mixed_siblings(tpath,path):
             n=len(data.strip())
             better=n>=2*len(text.strip()) and (html or n>=MIXED_MIN)
-        else: better=not text or (html and len(data)>20) or len(data)>len(text)//2
+        else:
+            better=not text or (html and len(data)>20) or len(data)>len(text)//2
+            # a betu es szam nelkuli (csak &nbsp;, kep) HTML ne irja felul a jo szoveget. A nagyon rovid viszont igen: az a valodi szoveg
+            if better and html and text.strip() and not any(c.isalnum() for c in data): better=False
         if better or text.startswith("Spam detection software,"): text=data; tpath=path; thtml=html
         if html and len(text)>200: break
   return (subject,text) if subject else text
