@@ -564,6 +564,9 @@ UTF-8 szekvenciák miatt). A charset nevét a `charset_name()` oldja fel (az ali
 névvel (idézőjelek levéve, idézőjelen belüli whitespace megtartva). A paraméterértékek nyersek:
 az RFC 2047 / RFC 2231 dekódolás a `ct_param()` dolga.
 
+Hibatűrés: a fő érték az első whitespace-nél vagy `;`-nél ér véget, és az őt körülvevő idézőjelek lekerülnek róla (`"text/html"`). Ha utána
+hiányzik a `;`, de `=` következik, a paraméterek akkor is feldolgozódnak (`multipart/mixed boundary="x"`, `text/html charset=utf-8`).
+
 Idézőjelek: a `"` az érték bármely pontján idézetet nyit. Az aposztróf (`'`) csak az érték
 **elején** számít idézőjelnek (nem szabványos, de előfordul: `filename='x.pdf'`), és az RFC 2231
 paramétereknél (`név*=`, `név*N*=`) ott sem. Így az `O'Brien.pdf` és a `filename*=UTF-8''...`

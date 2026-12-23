@@ -1257,7 +1257,9 @@ def parse_ctyp(data,hdr=b'_',ct=None):
 
     p=data.find(b';')
     if p<0: p=len(data)
-    ct[hdr]=data[:p].strip().split(b' ')[0]
+    v=data[:p].split(None,1)
+    ct[hdr]=v[0].strip(b'"\'') if v else b''  # idezojeles tipus: "text/html"
+    if len(v)>1 and b'=' in v[1]: p=data.index(v[0])+len(v[0])  # hianyzo pontosvesszo a tipus utan: multipart/mixed boundary="x"
 
     # parse parameters:
     q=p+1
