@@ -1457,6 +1457,8 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
 # Az indulaskori fajlmeretig olvas; ami kozben hozzairodik, azt a kovetkezo hivas latja. A fajlt futas kozben nem
 # szabad csonkolni (a lekepezett, de megszunt resz olvasasa SIGBUS-t okoz).
 # A callback kifejezett False visszaterese a kovetkezo level elejen megallitja az olvasast.
+MBOX_HDR_RE=re.compile(rb'[A-Za-z][-\w]*:(?!//)')  # fejlec-sor eleje (de nem http://...)
+
 def readfolder(f,do_eml,keephdrs=['from','subject','x-deepspam','x-grey-ng'],getraw=False):
   start=f.tell()
   size=os.fstat(f.fileno()).st_size
@@ -1503,6 +1505,10 @@ def readfolder(f,do_eml,keephdrs=['from','subject','x-deepspam','x-grey-ng'],get
       if blank: eml["_hsize"]=hend-pos
       # a level vege: a kovetkezo "From " kezdetu sor a torzsben (ures sor nelkul a fajl vegeig fejlec)
       nxt=data.find(b'\nFrom ',hend-1) if blank else -1
+      while nxt>=0: # csak akkor uj level, ha a From sor utan fejlec jon, kulonben a szoveg egy "From " kezdetu sora ("From Seville, ...")
+        nl=data.find(b'\n',nxt+1)
+        if nl<0 or nl+1>=size or MBOX_HDR_RE.match(data,nl+1): break  # a fajl vegen allo From sor: epp irodo uj level
+        nxt=data.find(b'\nFrom ',nl)
       end=nxt+1 if nxt>=0 else size
       if not getraw and blank and data.find(b'\nContent-Disposition: attachment',hend-1,end)>=0: eml['_attach']=True
       proceed=do_eml(eml,data[pos:end] if getraw else end-pos)

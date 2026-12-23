@@ -54,6 +54,7 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `STAG_SA` | `re.Pattern` | SpamAssassin `*****SPAM{15.0}*****` jellegű tárgy-tag. |
 | `VOCAB_SPLIT_RE` | `re.Pattern` | A `vocab_split()` szó-tokenje: `isalnum` karakterek, ASCII számjegy után a `: - / .` is. |
 | `hdr_re` | `re.Pattern` | RFC 2047 encoded-word (`=?charset?Q|B?...?=`) felismerése. |
+| `MBOX_HDR_RE` | `re.Pattern` | Fejlécsor eleje (`Név:`) a `readfolder()` levélhatár-felismeréséhez. |
 | `MIXED_MIN` | `int` | Ennyi karaktertől (500) válthatja le egy `multipart/mixed` későbbi sima szöveges tagja az elsőt; lásd `eml2str()`. |
 | `MAX_MIME_DEPTH` | `int` | A MIME-fa legnagyobb mélysége (10): ennél mélyebben a `parse_eml()` a multipart / message részeket nem bontja tovább. |
 | `param_re` | `re.Pattern` | RFC 2231 paraméternév-utótag (`*`, `*N`, `*N*`) felismerése (`rfc2231_decode()`). |
@@ -209,7 +210,9 @@ fájlméret; a fájlpozíciót is ide állítja. A következő hívás innen fol
 darabszámra is korlátozható az olvasás, kivétel vagy `sys.exit()` nélkül.
 
 Működés: `mmap`-pel képezi le a fájlt (csak a ténylegesen olvasott lapok töltődnek be), a leveleket `find()`-dal vágja
-szét, és soronként csak a fejléceket dolgozza fel (a törzset nem járja be). Megkötések:
+szét, és soronként csak a fejléceket dolgozza fel (a törzset nem járja be). Új levél ott kezdődik, ahol a `From ` sor után fejléc jön
+(`MBOX_HDR_RE`): a szöveg `From `-mal kezdődő sora („From Seville, …”) így nem vágja ketté a levelet. A fájl végén álló `From ` sor
+határnak számít, mert az egy éppen íródó új levél eleje lehet. Megkötések:
 - az indításkori fájlméretig olvas; ami közben hozzáíródik, azt a következő hívás látja;
 - a fájlt futás közben nem szabad csonkolni (a leképezett, de megszűnt rész olvasása SIGBUS-t okoz);
 - pipe, `stdin`, `gzip.open()` stb. nem használható (nem leképezhető).
