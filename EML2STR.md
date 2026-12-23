@@ -279,7 +279,7 @@ Lépések:
 0. BOM esetén az dönti el a kódlapot (`BOMS`), a BOM-ot levágja.
 1. Típus szerinti előfeldolgozás: `text/calendar`/`application/ics` → `parse_ics()`; DOCX → `parse_docx()`;
    TNEF → `parse_tnef_body()` (a HTML body-t a `tnef_mini` már `str`-ként adja, ezt UTF-8-ra kódolva → `html2text()`, charset `utf-8`; különben az RTF body a `parse_rtfhead()` szerinti
-   kódlappal → `rtf_to_text_safe()`; ha ez is hibázik, a nyers TNEF adat marad);
+   kódlappal → `rtf_to_text_safe()`; ha ez hibázik, a nyers TNEF adat marad; ha nincs benne törzs, csak melléklet, vagy sérült, az eredmény üres, így nem szorítja ki a levél szövegét);
    HTML (vagy HTML-nek *látszó* text/plain) → charset felülírás a `<head>`-ből (`parse_htmlhead()`, BOM esetén nem),
    nem ASCII-kompatibilis kódlapnál (`ascii_compatible()`: iso-2022-*, utf-16/32, utf-7, hz) előzetes dekódolás
    UTF-8-ra (`safe_decode()`, `mixed` hibakezelővel, hogy a kósza 8 bites bájtok megmaradjanak), majd `html2text()`.

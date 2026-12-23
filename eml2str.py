@@ -1068,6 +1068,7 @@ def decode_payload(data,ctyp="text/html",charset=None):
                 charset="utf-8"
             except Exception:
                 pass  # marad az eredeti (nyers tnef) data, legalabb nem hasal el
+        else: data=b''  # nincs benne torzs (csak melleklet) vagy hibas: a nyers binaris ne szoritsa ki a level szoveget
     elif ctyp=="text/html" or ctyp=="text/xml" or ((ctyp!="text/plain" or b'</head>' in ldata or b'</br>' in ldata) and b'<' in ldata and (ldata.find(b'<body')>=0 or ldata.find(b'<img ')>=0 or ldata.find(b'<style')>=0 or ldata.find(b'<br>')>=0 or ldata.find(b'<center>')>=0 or ldata.find(b'<a href')>=0)):
         p=ldata.find(b'<body')
         if p<0: p=ldata.rfind(b'>',0,512)+1  # nincs <body>: a meta szinte mindig az elso 512 byte-ban van, csak ott keressuk (egesz tagokban)
