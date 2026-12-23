@@ -55,6 +55,7 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `VOCAB_SPLIT_RE` | `re.Pattern` | A `vocab_split()` szó-tokenje: `isalnum` karakterek, ASCII számjegy után a `: - / .` is. |
 | `hdr_re` | `re.Pattern` | RFC 2047 encoded-word (`=?charset?Q|B?...?=`) felismerése. |
 | `MBOX_HDR_RE` | `re.Pattern` | Fejlécsor eleje (`Név:`) a `readfolder()` levélhatár-felismeréséhez. |
+| `PART_HDR_RE` | `re.Pattern` | Fejlécsor eleje (`Név:`, a kettőspont előtt szóköz is lehet) a fejléc nélküli MIME részek felismeréséhez; lásd `parse_eml()`. |
 | `B64_START_RE`, `B64_BREAK_RE`, `NOT_B64_RE`, `NOT_HEX_RE`, `NOT_TEXT_RE`, `QP_HEX_RE`, `QP_SOFT_RE`, `RAW_MAIL_RE` | `re.Pattern` | A jelöletlen base64 / QP felismerése az `undo_transfer()`-ben. |
 | `PDF_RE`, `RTF_RE`, `PDF_B64_RE`, `RTF_B64_RE` | `re.Pattern` | A PDF (`%PDF-1`) és az RTF (`{\rtf`) kezdete, nyersen és base64-ben; lásd `fix_type()`. |
 | `QP_WIDE_RE` | `re.Pattern` | A hibás, 3 jegyű QP kód (`=151` → `ő`) nyoma a dekódolt szövegben: 0x10–0x17 vezérlőkód + hexa számjegy; lásd `text_payload()`. |
@@ -177,6 +178,10 @@ kezeli őket, a többi leaf részhez hasonló payload-kezeléssel. Az `eml2str()
 Toleráns a hibás levelekkel szemben (hiányzó záró boundary, boundary előtti fejlécek, CRLF/LF
 keverés stb.); a rendellenességeket `print()`-tel jelzi (`BoundaryNotFound:`, `PreBoundaryText:`…).
 A fejléc végét a `header_end()` keresi.
+
+Ha egy alrész (`level>0`) fejléc és üres sor nélkül, rögtön szöveggel kezdődik, vagyis az első üres sorig egyetlen sora sem fejléc (`PART_HDR_RE`),
+akkor az egész rész a törzs: `headers` üres, `hsize` 0. Ha legalább egy sor fejlécnek látszik (akár a szövegben egy `Figyelem: …`), marad a szokásos
+feldolgozás, így a sérült első sorú, de valódi fejléc (`:essage-ID: …`) nem kerül a szövegbe.
 
 ### `get_payload(eml)`
 A `parse_eml(decode='lazy')` által adott rész transfer-decoded törzse.

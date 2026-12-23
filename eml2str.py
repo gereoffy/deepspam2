@@ -1409,6 +1409,8 @@ def text_payload(eml):
 # ct_param() except Exception-je miatt 'Cannot recover from stack overflow' fatalis hibat (abort) okozott.
 MAX_MIME_DEPTH=10
 
+PART_HDR_RE=re.compile(rb'[A-Za-z][-\w]*[ \t]*:(?!//)')  # fejlec-sor eleje (de nem http://...)
+
 def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
     if pend<0: pend=len(data)
     
@@ -1429,6 +1431,10 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
         hdr=line
         if len(line)==0: break
     if hdr: headers.append(hdr)  # nincs ures sor a fejlec utan (hsize==pend): az utolso fejlec is kell
+
+    # fejlec es ures sor nelkul, rogton szoveggel kezdodo MIME resz: egyik "fejlec" sem az, igy az egesz resz szoveg
+    # (nem eleg az elso sort nezni: az lehet serult is, pl. ":essage-ID: ...", utana valodi fejlecekkel)
+    if level>0 and data[p:hsize].strip() and not any(PART_HDR_RE.match(h) for h in headers): headers=[]; hsize=p
 
     # parse Content-*: headers (get type/encoding/charset/filename)
     ct={}
