@@ -59,7 +59,8 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `B64_START_RE`, `B64_BREAK_RE`, `NOT_B64_RE`, `NOT_HEX_RE`, `NOT_TEXT_RE`, `QP_HEX_RE`, `QP_SOFT_RE`, `RAW_MAIL_RE` | `re.Pattern` | A jelöletlen base64 / QP felismerése az `undo_transfer()`-ben. |
 | `PDF_RE`, `RTF_RE`, `PDF_B64_RE`, `RTF_B64_RE` | `re.Pattern` | A PDF (`%PDF-1`) és az RTF (`{\rtf`) kezdete, nyersen és base64-ben; lásd `fix_type()`. |
 | `QP_WIDE_RE` | `re.Pattern` | A hibás, 3 jegyű QP kód (`=151` → `ő`) nyoma a dekódolt szövegben: 0x10–0x17 vezérlőkód + hexa számjegy; lásd `text_payload()`. |
-| `MIXED_MIN` | `int` | Ennyi karaktertől (500) válthatja le egy `multipart/mixed` későbbi sima szöveges tagja az elsőt; lásd `eml2str()`. |
+| `MIXED_MIN` | `int` | Ennyi karaktertől (500) válthatja le egy `multipart/mixed` későbbi sima szöveges tagja (vagy bárhol egy naptárrész) az eddigi szöveget; lásd `eml2str()`. |
+| `ICS_PROP_RE` | `re.Pattern` | Egy iCalendar mező: név, paraméterek (idézőjelben kettőspont is lehet), érték; lásd `parse_ics()`. |
 | `MAX_MIME_DEPTH` | `int` | A MIME-fa legnagyobb mélysége (10): ennél mélyebben a `parse_eml()` a multipart / message részeket nem bontja tovább. |
 | `param_re` | `re.Pattern` | RFC 2231 paraméternév-utótag (`*`, `*N`, `*N*`) felismerése (`rfc2231_decode()`). |
 | `from_re1`, `from_re2` | `re.Pattern` | `From:` fejléc formátumai: `"Név" <cím>` ill. `cím (Név)`. |
@@ -113,6 +114,9 @@ jön: a leghosszabb ilyen lábléc 453, a legrövidebb valódi későbbi szöveg
 - **Többi multipart:** a szigorúbb szabály az `alternative` és a `report` kivételével mindre érvényes, mert ott is az első tag a levél.
   A `related`-ben utána a beágyazott képek és egyéb erőforrások jönnek (a `start=` paramétert, ami más tagot is kijelölhetne, nem nézi),
   a `signed`-ben a digitális aláírás, ami `application/*` típusú, tehát eleve nem kerül szóba. Az ismeretlen altípus a szabvány szerint `mixed`.
+- **Naptár:** a `text/calendar` / `application/ics` rész bármelyik multipartban, az `alternative`-ben is, csak e szerint a szabály szerint (2x olyan
+  hosszú és legalább 500 karakter) váltja le a meglévő szöveget. A naptár szövege többnyire a levél másolata, vagy csak az esemény címe, ami
+  különben felülírná a rövid választ („Sajnos órám van”). Ha a levélnek nincs más szövege, a naptáré marad.
 - **Csatolt levél (`message/*`):** az általános szabály él, mert hibaértesítésnél és SpamAssassin riportnál a csatolt eredeti levél a fontos.
 
 ### `mixed_siblings(a, b)`
@@ -494,11 +498,15 @@ Egy (kisbetűsített, `<>` nélküli) tagból meghatározza a nevét és típus�
   nincs szükség, a `h` egyben ellenőrizhető (`BLOCK_TAGS`).
 
 ### `parse_ics(data)`
-iCalendar (`.ics`) tartalomból kiszedi a leírást.
+iCalendar (`.ics`) tartalomból kiszedi a leírást, ennek hiányában az esemény címét.
 
 - `data`: `bytes`
-- **Visszatérés:** `bytes` – az első `DESCRIPTION*` mező (escape-ek feloldva), vagy ha előbb
-  `X-ALT-DESC;FMTTYPE=text/html` jön, annak `html2text()` változata; ha egyik sincs, `b''`.
+- **Visszatérés:** `bytes` – az első nem üres `DESCRIPTION` mező (escape-ek feloldva) vagy `X-ALT-DESC;FMTTYPE=text/html` mező (annak `html2text()`
+  változata), amelyik előbb jön. Ha egyik sincs, vagy csak sortörés / szóköz van benne, az első `SUMMARY` (pl. `Elfogadva: …` értekezlet-válasz); ha az
+  sincs, `b''`.
+- A hajtott sorokat (sortörés + szóköz vagy TAB) előbb összefűzi; a hajtás előtti szóköz a szöveg része, megmarad.
+- A paraméterekben idézőjelek között kettőspont is lehet (`DESCRIPTION;ALTREP="cid:…":szöveg`).
+- A `VALARM` (emlékeztető) mezőit kihagyja, azok leírása csak „Reminder”.
 - Az escape-ek (`\\`, `\n` / `\N`, `\,`, `\;`) feloldása egy menetben történik: a `\\n` így
   szó szerinti `\n` marad, nem válik sortöréssé.
 

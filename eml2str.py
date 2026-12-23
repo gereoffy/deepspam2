@@ -973,27 +973,28 @@ def html2text(data,debug=False,colors=None):
   return text
 
 
-def parse_ics(data):
-    ics=[]
-    hdr=b''
-    for line in data.split(b'\n'):
-        if line[:1]==b' ' or line[:1]==b'\t':
-            hdr+=line[1:].rstrip()
-            continue
-        if hdr: ics.append(hdr.split(b':',1))
-        hdr=line.rstrip()
-    if hdr: ics.append(hdr.split(b':',1))
+# nev, parameterek (idezojelben kettospont is lehet: ALTREP="cid:..."), ertek
+ICS_PROP_RE=re.compile(rb'([A-Za-z][-\w]*)((?:;[^:;"]*(?:"[^"]*"[^:;"]*)*)*):(.*)',re.S)
 
+def parse_ics(data):
     def unescape(text):
         # Egy menet: a feloldott backslash mar ne nyisson ujabb escape-et.
-        return re.sub(rb'\\([\\,;nN])', lambda m: b'\n' if m[1] in (b'n',b'N') else m[1], text.replace(b'\r\n', b'\n'))
+        return re.sub(rb'\\([\\,;nN])', lambda m: b'\n' if m[1] in (b'n',b'N') else m[1], text)
 
-    for x in ics:
-#        print(x)
-        if len(x)<2: continue  # hibas, kettospont nelkuli naptarmezo
-        if x[0][:11]==b'DESCRIPTION': return unescape(x[1])  # DESCRIPTION;LANGUAGE=hu-HU:Kedves Endre\,\n\n\nSzeretettel
-        if x[0]==b'X-ALT-DESC;FMTTYPE=text/html': return html2text(unescape(x[1]))
-    return b'' #  FIXME
+    summary=b''
+    alarm=False
+    for line in re.sub(rb'\r?\n[ \t]',b'',data).split(b'\n'):  # a hajtott sorok osszefuzese (a sor vegi szokoz a szoveg resze)
+        m=ICS_PROP_RE.match(line.rstrip())
+        if not m: continue  # hibas, kettospont nelkuli naptarmezo
+        name,par,val=m.groups()
+        if name in (b'BEGIN',b'END'): alarm=name==b'BEGIN' and val==b'VALARM'
+        elif alarm: continue  # az emlekezteto leirasa ("Reminder") nem kell
+        elif name==b'DESCRIPTION' or (name==b'X-ALT-DESC' and par==b';FMTTYPE=text/html'):  # DESCRIPTION;LANGUAGE=hu-HU:Kedves Endre\,\n\n\nSzeretettel
+            val=unescape(val)
+            if name!=b'DESCRIPTION': val=html2text(val)
+            if val.strip(): return val
+        elif name==b'SUMMARY' and not summary: summary=unescape(val)
+    return summary  # nincs (vagy ures) leiras, pl. "Elfogadva: ertekezlet" valasz
 
 
 def parse_docx(data):   # if ctyp=="application/vnd.openxmlformats-officedocument.wordprocessingml.document" or fnev.endswith(".docx"):
@@ -1099,6 +1100,7 @@ def decode_payload(data,ctyp="text/html",charset=None):
 # Ezert az elso szoveget csak akkor valtja le, ha legalabb 2x olyan hosszu (pl. "szamla mellekelve" utan maga a level), es sima
 # szovegnel legalabb ennyi karakter (a lablecek rovid uzenetnel a 2x-es hatart is atlepik, de 500-nal rovidebbek).
 # Sima szoveg utan a HTML itt is elsobbseget kap, akkor is, ha rovidebb: ez tobbnyire hibasan mixed-nek jelolt alternative.
+# A naptar (ics) szovegere is ez a szabaly: tobbnyire a level masolata, vagy csak az esemeny cime, ne irja felul a rovid valaszt.
 MIXED_MIN=500
 
 def mixed_siblings(a,b):  # a ket levelresz (utvonal: szintenkent szulo tipusa, sorszam, sajat tipus) egy mixed-szeru multipart kulon tagjaiban van?
@@ -1143,7 +1145,7 @@ def eml2str(msg,ds2=False):
         data=decode_payload(data,ctyp,charset)
 #        if not text or len(data)>20: text=data # a kesobbi szoveg vszinu jobb (html>text, delivery hibak utan csatolva az eredeti level, elol a spamassassin fejlece stb)
         html=ctyp in ["text/html","application/ms-tnef"]
-        if text.strip() and (thtml or not html) and mixed_siblings(tpath,path):
+        if text.strip() and (thtml or not html) and (ctyp in ("text/calendar","application/ics") or mixed_siblings(tpath,path)):
             n=len(data.strip())
             better=n>=2*len(text.strip()) and (html or n>=MIXED_MIN)
         else:
