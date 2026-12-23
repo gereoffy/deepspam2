@@ -1119,7 +1119,11 @@ def eml2str(msg,ds2=False):
     for h in msg["headers"]:
       try:
         hh=h.split(b':',1)
-        if hh[0].lower()==b'subject': subject=remove_spamtag(hdrdecode4(hh[1]))
+        if hh[0].lower()==b'subject':
+          subject=remove_spamtag(hdrdecode4(hh[1]))
+          # tobb Subject eseten az elso nem ures nyer: a levelezok es a legtobb parser is az elsot mutatja, a szuro is azt lassa.
+          # (Az utolso sokszor ures, azzal a targy el is veszne.) Ha mind ures, marad az utolso, mint eddig.
+          if subject.strip(): break
       except Exception: pass
 
   def walk(eml,path=()):
@@ -1312,9 +1316,10 @@ def decode_body(data,encoding,binary=True):
             if binary: data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')   # str-nel ugyanez '\r\n' /
             return a2b_qp(data)
     except Exception as e:
-        print("PayloadDecodingExc:",repr(e))
+        pass
+#        print("PayloadDecodingExc:",repr(e))
 #    if not encoding in ['7bit','8bit','binary','utf-8']: print("UnknownEncoding:",encoding)
-    if encoding and not encoding in ['7bit','8bit','binary']: print("UnknownEncoding:",encoding) # The values "8bit", "7bit", and "binary" all imply that NO encoding
+#    if encoding and not encoding in ['7bit','8bit','binary']: print("UnknownEncoding:",encoding) # The values "8bit", "7bit", and "binary" all imply that NO encoding
     return data
 
 
@@ -1459,7 +1464,9 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
     try:
         name=ct_param(ct,b'filename')
         if name is None: name=ct_param(ct,b'name')
-    except Exception as e: name="EXC!"; print("FilenameExc:",repr(e)) # hdrdecode4 may fail for wrong codepage
+    except Exception as e: # hdrdecode4 may fail for wrong codepage
+        name="EXC!"
+        if debug: print("FilenameExc:",repr(e))
     eml={"headers":headers, "raw":(p,pend), "size":pend-p, "hsize":hsize-p, "ct":ct, "ctyp":ctyp or 'text/plain', "charset":cset, "encoding":cenc, "disp":disp, "name":name, "parts":[]}
 
 #    if b'name' in ct: print("FNAME:",hdrdecode4(ct[b'name']))
@@ -1482,9 +1489,9 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
             _p=p
             if p<0: # process data after the last boundary: (the end-boundary tag is missing too often...)
 #                if first: print("BoundaryNotFound:",q,pend,bo) #, data[:100])
-                if not last: print("BoundaryNotFound:",q,pend,bo) #, data[:100])
+                if debug and not last: print("BoundaryNotFound:",q,pend,bo) #, data[:100])
                 pp=p=pend
-#                if data[q:q+8]!=b'Content-' and data[q:pend].strip(): print("PostBoundaryText:",q,p,len(data), data[q:pend])
+                if debug and data[q:q+8]!=b'Content-' and data[q:pend].strip(): print("PostBoundaryText:",q,p,len(data), data[q:pend])
                 # kobor masodik zarosor: a szabalyos zaro boundary utan meg egy "--xxx--" sor all, csonkolt boundary-nevvel.
                 # Nem szoveg, kimarad (kulonben rovid levelnel ez valtana le a valodi szoveget). Csak az egyetlen, szokoz nelkuli
                 # "--" kezdetu sor ilyen; minden mas zaro boundary utani szoveg tovabbra is resz lesz.
@@ -1498,7 +1505,7 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
                 if pp>0 and data[pp-1]==10:  # backward skip pre-boundary newline...  for compatibility with email lib :(
                     pp-=1
                     if pp>0 and data[pp-1]==13: pp-=1
-                else: print("BoundaryNoNewline:",q,pp,pend,bo)
+                elif debug: print("BoundaryNoNewline:",q,pp,pend,bo)
             #if debug: 
             if data[p:p+2]==b'--':
                 p+=2 # end boundary
@@ -1511,10 +1518,10 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
                 if part and len(part.strip())>2: # not empty block
                     if first and b'Content-Type:' in part: # headers before first boundary!
                         q+=part.find(b'Content-')  # workaround buggy emails
-                        print("BoundaryFixCont:",q,data[q:q+20],part[:50])
+                        if debug: print("BoundaryFixCont:",q,data[q:q+20],part[:50])
                         first=False
                     if not first or len(part)>=300 or not (b'MIME' in part or b'multipart message' in part.lower() or b' mime format' in part.lower()): # skip empty/useless compatibility text!
-#                        if first: print("PreBoundaryText:",len(part),part)
+                        if debug and first: print("PreBoundaryText:",len(part),part)
                         pe=parse_eml(data,debug,decode,level+1,p=q,pend=pp)
                         eml["parts"].append(pe)
 #                    else: print("SkipUseless:",len(part),part)
@@ -1522,7 +1529,7 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
                 if p<pend and data[p]==10: p+=1 # skip newline
                 q=p
                 first=False
-            elif data[p:p+4]!=b'_alt': print("BoundarySkip:",q,pp,p,data[pp:p],data[p:p+10])
+            elif debug and data[p:p+4]!=b'_alt': print("BoundarySkip:",q,pp,p,data[pp:p],data[p:p+10])
 
     elif level<MAX_MIME_DEPTH and ctyp.startswith('message/') and cenc not in ('base64','quoted-printable'):
         # message/disposition-notification
@@ -1586,7 +1593,8 @@ def readfolder(f,do_eml,keephdrs=['from','subject','x-deepspam','x-grey-ng'],get
             if hdrname in keephdrs: # csak ezek kellenek
               eml[hdrname]=hdrbody.lstrip().decode("utf-8", 'mixed')
           except Exception as ex:
-            print("INVALID:",hdr,"\n   EXC:", repr(ex))
+            pass
+#            print("INVALID:",hdr,"\n   EXC:", repr(ex))
         hdr=line
         p=e
         if blank: break
@@ -1634,7 +1642,7 @@ def hdrdecode4(h):
                 else:
                     strips.append([cdec,cset])
             except Exception as e:
-                print(repr(e),cfmt,repr(cenc))
+#                print(repr(e),cfmt,repr(cenc))
                 strips.append([cenc,None])  # ne vesszen el, nyersen marad
     return fix_chars("".join(x[0] if x[1] is None else safe_decode(x[0],charset_name(x[1])) for x in strips))
 
