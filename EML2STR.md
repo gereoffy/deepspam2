@@ -28,7 +28,6 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `charset_overrides` | `dict[str, str]` | Szándékos felülírások olyan nevekre, amiket a Python is ismer, de másképp dekódolna: a `latin1`/`iso-8859-1`/`us-ascii` → `windows-1252`, `iso-8859-9` → `windows-1254`, `gb2312` → `gbk`, `utf-16` → `utf-16le` stb. Csak a modul saját dekódolásainál érvényes, a `charset_name()`-en keresztül (globálisan nem írható át, mert pl. az `email` modul a pontos latin-1-re épít). |
 | `charset_name(cset)` | függvény | MIME / HTML charset név → a dekódoláshoz használandó név (a `charset_overrides` alkalmazása; `None`/üres változatlan). |
 | `invalid_charrefs` | `dict[int, str]` | Kódpont → helyettesítő karakter. A `0x80–0x9F` tartományt cp1252 szerint értelmezi, kivéve a `0x88`-at: az cp1252-ben a `ˆ` módosító (`U+02C6`), ami önálló karakterként nem fordul elő, cp1250-ben nincs, cp1251-ben viszont `€`, ezért `€` lesz (a hamis cp1251 címkés, UTF-8 `mixed`-del dekódolt levelek `€`-ja így megmarad; a HTML `&#136;` a HTML5 tábla szerint továbbra is `ˆ`). A `NUL`/`NBSP` szóközzé, a soft hyphen üressé válik, és a magyar `ő/Ő/ű/Ű` latin1-es "rossz" megfelelőit (`õ, Õ, û, Û`) latin2-es betűkre javítja. A `0x100` feletti bejegyzések a láthatatlan (nulla szélességű) karakterek (`U+034F`, `U+200B–200F`, `U+202A–202E`, `U+2060–2064`, `U+2066–206F` bidi-izolátorok és elavult formázók, `U+FE0E/FE0F`, `U+FEFF`; a spamszűrő tokenizerének / `widechars.ZERO_WIDTH_CF` listája és a bidi-izolátorok), ezeket a `fix_chars()` eldobja; a `U+2028/2029` sor-/bekezdéselválasztó sortörés (`\n`) lesz, mint a `<br>`/`<p>` a `html2text()`-ben, a keskeny szóközök (`U+2009`, `U+200A`, `U+202F`) pedig sima szóköz; a `mixed` hibakezelőt nem érintik, az csak bájtokkal dolgozik. |
-| `mixed_charrefs` | `dict[int, str]` | Az `invalid_charrefs` `0x80–0xFF` része: a `mixed` / `mixed_*` hibakezelőkhöz (a dekóder által hibásnak jelzett bájt → karakter). |
 | `_FIX_TABLE` | `dict[int, str]` | A teljes `invalid_charrefs` a `fix_chars()` `str.translate()`-éhez. |
 | `_MOJI_EXTRA` | `str` | A `fix_mojibake()` további célkarakterei az ékezetes betűkön túl: a Latin-1 `A1–BF` blokk jelei (`¡ ¢ £ § ° ± « » ¿ © · ®`…: `Â¢`, `Â£`, `Â«`), a cp1252 írásjelei `’ ‘ ‚ – — „ “ ” ‹ › … • ‡ ‰ € ™ ˆ ˜ ƒ` (`â€™`, `â€ž`, `â„¢`, `â‚¬`…; a `†` nincs köztük, mert az alakja `â€` + nbsp/szóköz, ami csonka mojibake után is előfordul), a `❤` (`âť¤`), a `U+FFFD` csere-karakter, a VS15/VS16 emoji-szelektorok (`ï¸Ź`; a `translate` utána eldobja), a nbsp (`Â` + nbsp, `Ã‚Â` + nbsp) és a tipográfiai szóközök `U+2000–200A`, `U+202F` (`â€‰`, `â€Š`); a nbsp és a keskeny szóközök a `translate`-ben sima szóközzé válnak. |
 | `_MOJI`, `_MOJI_RE`, `_MOJI_LEADS` | `dict[str, str]`, `re.Pattern`, `set[str]` | A `_ACCENT_LETTERS` + `_MOJI_EXTRA` karakterek UTF-8 bájtjainak hibásan dekódolt alakjai a `fix_mojibake()`-hez (947 alak, pl. `Ã¡` → `á`, `Ăˇ` → `á`, `Å‘` → `ő`, `â€™` → `’`, `Ã¯Â¿Â½` → `U+FFFD`). Az egyszeres alakok a bájtonkénti lehetséges leolvasások (`_moji_byte_alts()`: nyers latin1 `chr()`, cp1252, cp1250, `invalid_charrefs`) minden kombinációja (`_moji_forms(b, full=True)`), mert egy szövegen belül is keveredhetnek: a HTML `&#128;` a HTML5 tábla szerint `€`, de a `&#157;` nyers `U+009D` (`â€\x9d` → `”`), vagy a vezető bájt cp1250 szerint `Ă`, a folytató nyers C1 (`Ă\x96` → `Ö`, `Ă\x81` → `Á`). A dupla mojibake (az egyszeres alak újra UTF-8 → kódlap körre) csak egész kódlapos alakokkal (latin1, cp1252, cp1250, `mixed`), különben robbanna a tábla. Két célkarakternek nem lehet közös alakja (assert), kivéve két szóközt: a `U+2000` és a `U+2008` alakja egyaránt `â€€` (a `0x80` és a `0x88` is `€`), az az elsőként felvett `U+2000` marad. A regex pontosan ezeket illeszti, a hosszabbat előbb. |
@@ -91,6 +90,9 @@ A modul fő belépési pontja: nyers e-mailből kinyeri a "legjobb" szöveges t�
 `tuple[str, str]` = `(subject, text)`.
 > Ha `ds2=True`, de nincs (vagy üres) Subject, akkor is csak `str` jön vissza – ez szándékos,
 > a deepspam2 így várja.
+
+Több `Subject:` fejléc esetén az első nem üres (a spam-tagek eltávolítása után sem csak szóközből álló) számít: a levelezők
+és a legtöbb parser is az elsőt mutatja, a szűrő is azt lássa, amit az olvasó. Ha mind üres, az utolsó marad.
 
 Működés: `parse_eml(decode='lazy')`-val MIME-fát épít (legfeljebb `MAX_MIME_DEPTH` = 10 szint mélyen), bejárja a leveleket (leaf part-okat), és a
 nem-csatolmány `text/*`, `application/ics`, TNEF és RTF részeket (a rosszul jelölt PDF / RTF típusát előbb a `fix_type()` javítja) `text_payload()`-dal (transfer-decoding, a jelöletlen base64 / QP is) és
@@ -156,7 +158,7 @@ kezeli őket, a többi leaf részhez hasonló payload-kezeléssel. Az `eml2str()
 | Paraméter | Típus | Leírás |
 |---|---|---|
 | `data` | `bytes` | A teljes nyers üzenet. |
-| `debug` | `bool` | Részletes kiírás stdout-ra. |
+| `debug` | `bool` | Részletes kiírás stdout-ra: a feldolgozás lépései és a hibás levelek rendellenességei. |
 | `decode` | `bool \| str` | Ha `True`, a leaf részeknél a transfer-encodingot (base64/QP) is dekódolja → `"payload"` kulcs. Ha `'lazy'`, csak megjegyzi a törzs helyét (`"_body"` kulcs), és a dekódolás a `get_payload()` hívásakor történik. |
 | `level` | `int` | Rekurziós mélység (belső használatra). `MAX_MIME_DEPTH` (10) felett a multipart / message részeket már nem bontja tovább: egyszerű (nem szöveges) részként kezeli őket. |
 | `p`, `pend` | `int` | Az aktuális rész kezdő/záró pozíciója `data`-ban (`pend=-1` → `len(data)`). |
@@ -180,12 +182,16 @@ kezeli őket, a többi leaf részhez hasonló payload-kezeléssel. Az `eml2str()
 | `_body` | `tuple[bytes, int, int]` | Csak `decode='lazy'` és leaf rész esetén: `(data, start, end)`, a még nem dekódolt törzs helye. |
 
 Toleráns a hibás levelekkel szemben (hiányzó záró boundary, boundary előtti fejlécek, CRLF/LF
-keverés stb.); a rendellenességeket `print()`-tel jelzi (`BoundaryNotFound:`, `PreBoundaryText:`…).
+keverés stb.); a rendellenességeket csendben kezeli, csak `debug=True` esetén jelzi `print()`-tel
+(`BoundaryNotFound:`, `BoundaryNoNewline:`, `BoundaryFixCont:`, `BoundarySkip:`, `PreBoundaryText:`, `PostBoundaryText:`,
+`FilenameExc:`).
+A modul `debug` nélkül semmit nem ír stdoutra: a `debug` paraméter nélküli függvények (`decode_body()`, `hdrdecode4()`,
+`readfolder()`) fejlesztéskori kiírásai ki vannak kommentezve a kódban.
 A fejléc végét a `header_end()` keresi.
 
 A záró boundary utáni szövegből (epilógus) is rész lesz, ha 2 karakternél hosszabb. Kivétel a kóbor második zárósor:
 ha a záró boundary után egyetlen, `--` kezdetű, szóköz nélküli sor áll (jellemzően a boundary csonkolt nevével, `--xxx--`
-alakban), az kimarad, mert rövid levélnél ez váltaná le a valódi szöveget. A `PostBoundaryText:` jelzés ilyenkor is megjelenik.
+alakban), az kimarad, mert rövid levélnél ez váltaná le a valódi szöveget.
 
 Ha egy alrész (`level>0`) fejléc és üres sor nélkül, rögtön szöveggel kezdődik, vagyis az első üres sorig egyetlen sora sem fejléc (`PART_HDR_RE`),
 akkor az egész rész a törzs: `headers` üres, `hsize` 0. Ha legalább egy sor fejlécnek látszik (akár a szövegben egy `Figyelem: …`), marad a szokásos
@@ -305,8 +311,7 @@ Content-Transfer-Encoding dekódolás.
 | `encoding` | `str` | `base64`, `quoted-printable` (vagy a hibás `utf8`/`utf-8`, amit QP-ként kezel), `7bit`/`8bit`/`binary`. |
 | `binary` | `bool` | Csak QP-nél számít: ha `True` (alapértelmezés), dekódolás előtt minden sorvéget egységesen CRLF-re alakít (a csupasz LF-et is), így a dekódolt adatban is CRLF sorvégek lesznek. `False` esetén a sorvégek változatlanok. |
 
-**Visszatérés:** `bytes` – dekódolt adat; hiba vagy ismeretlen kódolás esetén az eredeti `data`
-(és egy `print()` üzenet).
+**Visszatérés:** `bytes` – dekódolt adat; hiba vagy ismeretlen kódolás esetén az eredeti `data`.
 
 ### `undo_transfer(data)`
 Hiányzó, hibás vagy többszörös Content-Transfer-Encoding: magából a szövegből ismeri fel a base64 / QP kódolást, és feloldja
