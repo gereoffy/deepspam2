@@ -179,6 +179,10 @@ Toleráns a hibás levelekkel szemben (hiányzó záró boundary, boundary előt
 keverés stb.); a rendellenességeket `print()`-tel jelzi (`BoundaryNotFound:`, `PreBoundaryText:`…).
 A fejléc végét a `header_end()` keresi.
 
+A záró boundary utáni szövegből (epilógus) is rész lesz, ha 2 karakternél hosszabb. Kivétel a kóbor második zárósor:
+ha a záró boundary után egyetlen, `--` kezdetű, szóköz nélküli sor áll (jellemzően a boundary csonkolt nevével, `--xxx--`
+alakban), az kimarad, mert rövid levélnél ez váltaná le a valódi szöveget. A `PostBoundaryText:` jelzés ilyenkor is megjelenik.
+
 Ha egy alrész (`level>0`) fejléc és üres sor nélkül, rögtön szöveggel kezdődik, vagyis az első üres sorig egyetlen sora sem fejléc (`PART_HDR_RE`),
 akkor az egész rész a törzs: `headers` üres, `hsize` 0. Ha legalább egy sor fejlécnek látszik (akár a szövegben egy `Figyelem: …`), marad a szokásos
 feldolgozás, így a sérült első sorú, de valódi fejléc (`:essage-ID: …`) nem kerül a szövegbe.

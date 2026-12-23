@@ -1482,6 +1482,12 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
                 if not last: print("BoundaryNotFound:",q,pend,bo) #, data[:100])
                 pp=p=pend
                 if data[q:q+8]!=b'Content-' and data[q:pend].strip(): print("PostBoundaryText:",q,p,len(data), data[q:pend])
+                # kobor masodik zarosor: a szabalyos zaro boundary utan meg egy "--xxx--" sor all, csonkolt boundary-nevvel.
+                # Nem szoveg, kimarad (kulonben rovid levelnel ez valtana le a valodi szoveget). Csak az egyetlen, szokoz nelkuli
+                # "--" kezdetu sor ilyen; minden mas zaro boundary utani szoveg tovabbra is resz lesz.
+                if last:
+                    s=data[q:pend].split(None,1)
+                    if len(s)==1 and s[0][:2]==b'--': q=pend
 #                print(_p,p,pp)
             else:
                 pp=p  # pp->start of next boundary
