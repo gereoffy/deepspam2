@@ -1484,7 +1484,7 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
 #                if first: print("BoundaryNotFound:",q,pend,bo) #, data[:100])
                 if not last: print("BoundaryNotFound:",q,pend,bo) #, data[:100])
                 pp=p=pend
-                if data[q:q+8]!=b'Content-' and data[q:pend].strip(): print("PostBoundaryText:",q,p,len(data), data[q:pend])
+#                if data[q:q+8]!=b'Content-' and data[q:pend].strip(): print("PostBoundaryText:",q,p,len(data), data[q:pend])
                 # kobor masodik zarosor: a szabalyos zaro boundary utan meg egy "--xxx--" sor all, csonkolt boundary-nevvel.
                 # Nem szoveg, kimarad (kulonben rovid levelnel ez valtana le a valodi szoveget). Csak az egyetlen, szokoz nelkuli
                 # "--" kezdetu sor ilyen; minden mas zaro boundary utani szoveg tovabbra is resz lesz.
@@ -1514,7 +1514,7 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
                         print("BoundaryFixCont:",q,data[q:q+20],part[:50])
                         first=False
                     if not first or len(part)>=300 or not (b'MIME' in part or b'multipart message' in part.lower() or b' mime format' in part.lower()): # skip empty/useless compatibility text!
-                        if first: print("PreBoundaryText:",len(part),part)
+#                        if first: print("PreBoundaryText:",len(part),part)
                         pe=parse_eml(data,debug,decode,level+1,p=q,pend=pp)
                         eml["parts"].append(pe)
 #                    else: print("SkipUseless:",len(part),part)
