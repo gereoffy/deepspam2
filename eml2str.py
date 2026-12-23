@@ -1069,6 +1069,7 @@ def decode_payload(data,ctyp="text/html",charset=None):
                 pass  # marad az eredeti (nyers tnef) data, legalabb nem hasal el
     elif ctyp=="text/html" or ctyp=="text/xml" or ((ctyp!="text/plain" or b'</head>' in ldata or b'</br>' in ldata) and b'<' in ldata and (ldata.find(b'<body')>=0 or ldata.find(b'<img ')>=0 or ldata.find(b'<style')>=0 or ldata.find(b'<br>')>=0 or ldata.find(b'<center>')>=0 or ldata.find(b'<a href')>=0)):
         p=ldata.find(b'<body')
+        if p<0: p=ldata.rfind(b'>',0,512)+1  # nincs <body>: a meta szinte mindig az elso 512 byte-ban van, csak ott keressuk (egesz tagokban)
         if p>0 and not bom: charset=parse_htmlhead(data[:p],charset) # parse charset override from <head> (BOM eseten az dont)
         if charset and not ascii_compatible(charset_name(charset)):  # iso-2022-* (japan/koreai, 7 bites, ESC-el), utf-16/32, utf-7, hz: a html parser nem birja :)
             data=safe_decode(data,charset_name(charset)).encode("utf-8")  # mixed: a kosza 8 bites byte-ok (pl. latin1 lablec) megmaradnak, mint a text/plain agban
