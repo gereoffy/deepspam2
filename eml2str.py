@@ -1093,6 +1093,19 @@ def decode_payload(data,ctyp="text/html",charset=None):
     return fix_chars(data)
 
 
+# A multipart/mixed tagjai nem egymas valtozatai (mint az alternative-nal): a kesobbi szoveg altalaban alairas, levelezolista-lablec, reklam.
+# A related (1. tag: a level, utana a beagyazott kepek stb) es a signed (2. tag: a digitalis alairas) is ilyen: ott is az elso tag a level. Ezert az elso szoveget csak akkor valtja le, ha legalabb 2x olyan hosszu (pl. "szamla mellekelve" utan
+# maga a level), es sima szovegnel legalabb ennyi karakter (a lablecek rovid uzenetnel a 2x-es hatart is atlepik, de 500-nal rovidebbek).
+# Sima szoveg utan a HTML itt is elsobbseget kap, akkor is, ha rovidebb: ez tobbnyire hibasan mixed-nek jelolt alternative.
+MIXED_MIN=500
+
+def mixed_siblings(a,b):  # a ket levelresz (utvonal: szintenkent szulo tipusa, sorszam, sajat tipus) egy mixed-szeru multipart kulon tagjaiban van?
+    for x,y in zip(a,b):
+        if x[1]!=y[1]: # itt valik el a ket ag. A csatolt level (message/*) nem ilyen: hibaertesites, spamassassin utan az eredeti level a fontos
+            return y[0] not in ("multipart/alternative","multipart/report") and not y[2].startswith("message/")
+    return False
+
+
 def eml2str(msg,ds2=False):
   msg=parse_eml(msg,decode='lazy')  # csak a szovegkent felhasznalt reszek body-ja dekodolodik
 
@@ -1104,13 +1117,15 @@ def eml2str(msg,ds2=False):
         if hh[0].lower()==b'subject': subject=remove_spamtag(hdrdecode4(hh[1]))
       except Exception: pass
 
-  def walk(eml):
+  def walk(eml,path=()):
     if eml["parts"]:
-        for p in eml["parts"]: yield from walk(p)
-    else: yield eml
+        for i,p in enumerate(eml["parts"]): yield from walk(p,path+((eml["ctyp"],i,p["ctyp"]),))
+    else: yield eml,path
 
   text=""
-  for p in walk(msg):
+  tpath=()  # a text-et ado resz utvonala
+  thtml=False # es html-e
+  for p,path in walk(msg):
     ctyp=p["ctyp"]
     disp=p["disp"]
     charset=p["charset"]
@@ -1120,8 +1135,13 @@ def eml2str(msg,ds2=False):
         data=get_payload(p)
         data=decode_payload(data,ctyp,charset)
 #        if not text or len(data)>20: text=data # a kesobbi szoveg vszinu jobb (html>text, delivery hibak utan csatolva az eredeti level, elol a spamassassin fejlece stb)
-        if not text or (ctyp in ["text/html","application/ms-tnef"] and len(data)>20) or len(data)>len(text)//2 or text.startswith("Spam detection software,"): text=data
-        if ctyp in ["text/html","application/ms-tnef"] and len(text)>200: break
+        html=ctyp in ["text/html","application/ms-tnef"]
+        if text.strip() and (thtml or not html) and mixed_siblings(tpath,path):
+            n=len(data.strip())
+            better=n>=2*len(text.strip()) and (html or n>=MIXED_MIN)
+        else: better=not text or (html and len(data)>20) or len(data)>len(text)//2
+        if better or text.startswith("Spam detection software,"): text=data; tpath=path; thtml=html
+        if html and len(text)>200: break
   return (subject,text) if subject else text
 
 

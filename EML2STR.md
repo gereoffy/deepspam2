@@ -54,6 +54,7 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `STAG_SA` | `re.Pattern` | SpamAssassin `*****SPAM{15.0}*****` jellegű tárgy-tag. |
 | `VOCAB_SPLIT_RE` | `re.Pattern` | A `vocab_split()` szó-tokenje: `isalnum` karakterek, ASCII számjegy után a `: - / .` is. |
 | `hdr_re` | `re.Pattern` | RFC 2047 encoded-word (`=?charset?Q|B?...?=`) felismerése. |
+| `MIXED_MIN` | `int` | Ennyi karaktertől (500) válthatja le egy `multipart/mixed` későbbi sima szöveges tagja az elsőt; lásd `eml2str()`. |
 | `MAX_MIME_DEPTH` | `int` | A MIME-fa legnagyobb mélysége (10): ennél mélyebben a `parse_eml()` a multipart / message részeket nem bontja tovább. |
 | `param_re` | `re.Pattern` | RFC 2231 paraméternév-utótag (`*`, `*N`, `*N*`) felismerése (`rfc2231_decode()`). |
 | `from_re1`, `from_re2` | `re.Pattern` | `From:` fejléc formátumai: `"Név" <cím>` ill. `cím (Név)`. |
@@ -92,6 +93,25 @@ készül, ami csatolmány-nehéz leveleknél jelentős gyorsulás; az eredmény 
 Heurisztika a választáshoz: a HTML / TNEF rész előnyt élvez (>20 karakter), egy későbbi rész
 felülírja az eddigit, ha legalább fele olyan hosszú, és a SpamAssassin riport ("Spam detection
 software,…") mindig felülíródik. Ha találunk 200 karakternél hosszabb HTML/TNEF szöveget, leáll.
+
+A `multipart/mixed` tagjai nem egymás változatai, mint az `alternative`-éi, ezért köztük szigorúbb a szabály (`mixed_siblings()`): a későbbi
+tag csak akkor váltja le az eddigi szöveget, ha legalább 2x olyan hosszú, és sima szövegnél (nem HTML / TNEF) legalább `MIXED_MIN` = 500
+karakter. Így a rövid üzenet utáni aláírás, levelezőlista-lábléc vagy reklám nem szorítja ki magát az üzenetet, de a „számla mellékelve”
+típusú kísérőszöveg vagy egy üres első rész után álló valódi tartalom megmarad. Az 500-as határ a teljes korpuszból (171 ezer levél)
+jön: a leghosszabb ilyen lábléc 453, a legrövidebb valódi későbbi szöveg 992 karakter volt.
+
+- **HTML előnye:** sima szöveg után a HTML / TNEF tag itt is az általános szabály szerint nyer, akkor is, ha rövidebb: ez többnyire
+  hibásan `mixed`-nek jelölt `alternative`, ahol a sima változat generált, gyakran hibás vagy URL-ekkel teli.
+- **Többi multipart:** a szigorúbb szabály az `alternative` és a `report` kivételével mindre érvényes, mert ott is az első tag a levél.
+  A `related`-ben utána a beágyazott képek és egyéb erőforrások jönnek (a `start=` paramétert, ami más tagot is kijelölhetne, nem nézi),
+  a `signed`-ben a digitális aláírás, ami `application/*` típusú, tehát eleve nem kerül szóba. Az ismeretlen altípus a szabvány szerint `mixed`.
+- **Csatolt levél (`message/*`):** az általános szabály él, mert hibaértesítésnél és SpamAssassin riportnál a csatolt eredeti levél a fontos.
+
+### `mixed_siblings(a, b)`
+Igaz, ha két levélrész egy mixed-szerű multipart külön tagjaiban van, vagyis nem ugyanannak a szövegnek a változatai (lásd `eml2str()`).
+
+- `a`, `b`: `tuple` – a részek útvonala a MIME-fában, szintenként `(szülő típusa, sorszám, saját típus)`; `b` a későbbi rész.
+- **Visszatérés:** `bool`
 
 ### `get_mimedata(eml, colors=None)`
 Debug / megjelenítő célú MIME-fa kibontás (pl. GUI-s levélnézőhöz).
