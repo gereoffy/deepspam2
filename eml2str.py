@@ -1134,6 +1134,7 @@ def eml2str(msg,ds2=False):
   text=""
   tpath=()  # a text-et ado resz utvonala
   thtml=False # es html-e
+  attach=[]   # a csatolt szoveges reszek
   for p,path in walk(msg):
     ctyp0=p["ctyp"]
     fix_type(p)
@@ -1159,6 +1160,12 @@ def eml2str(msg,ds2=False):
             if better and html and text.strip() and not any(c.isalnum() for c in data): better=False
         if better or text.startswith("Spam detection software,"): text=data; tpath=path; thtml=html
         if html and len(text)>200: break
+    elif ctyp.startswith("text/"): attach.append(p)
+  # a levelnek nincs szovege: az elso (nem ures) szoveges csatolmany az
+  for p in attach:
+    if text.strip(): break
+    data=text_payload(p)
+    if data is not None and p["ctyp"].startswith("text/"): text=decode_payload(data,p["ctyp"],p["charset"])  # a base64 alatt PDF / RTF is lehetett
   return (subject,text) if subject else text
 
 

@@ -125,6 +125,10 @@ jön: a leghosszabb ilyen lábléc 453, a legrövidebb valódi későbbi szöveg
   különben felülírná a rövid választ („Sajnos órám van”). Ha a levélnek nincs más szövege, a naptáré marad.
 - **Csatolt levél (`message/*`):** az általános szabály él, mert hibaértesítésnél és SpamAssassin riportnál a csatolt eredeti levél a fontos.
 
+**Törzs nélküli levél:** ha a bejárás végén nincs szöveg (nincs törzs, vagy üres, pl. csak egy kép), akkor az első olyan csatolt (`attachment`) `text/*`
+rész adja, amelyikből kijön valami. Ilyen a csatolt `.txt`-ben, HTML-ben vagy naptárban küldött spam. Ha van bármilyen rövid törzs, a csatolmány nem
+kerül szóba. A más típussal (pl. `application/octet-stream`) küldött `.htm` fájlt ilyenkor sem nézi.
+
 ### `mixed_siblings(a, b)`
 Igaz, ha két levélrész egy mixed-szerű multipart külön tagjaiban van, vagyis nem ugyanannak a szövegnek a változatai (lásd `eml2str()`).
 
