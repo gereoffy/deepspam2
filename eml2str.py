@@ -1418,6 +1418,15 @@ def text_payload(eml):
 MAX_MIME_DEPTH=10
 
 PART_HDR_RE=re.compile(rb'[A-Za-z][-\w]*[ \t]*:(?!//)')  # fejlec-sor eleje (de nem http://...)
+HDR_LINE_RE=re.compile(rb'^[A-Za-z][-.\w]*[ \t]*:(?!//)',re.M)  # van-e benne fejlecnek latszo sor
+PART_HDRS_RE=re.compile(rb'(?:[A-Za-z][-.\w]*[ \t]*:(?!//)[^\n]*(?:\n|\Z)(?:[ \t]+[^\s][^\n]*(?:\n|\Z))*)+')  # osszefuggo fejlec-sorok, folytatosorokkal
+
+# a torzs elso olyan "--xxx" sora, amit rogton Content-* fejlec kovet: ez a boundary, ha a megadott hianyzik vagy sehol nem fordul elo
+GUESS_BO_RE=re.compile(rb'\n--([^\r\n]{1,200}?)[ \t]*\r?\nContent-',re.I)
+
+CT_LINE_RE=re.compile(rb'^content-type[ \t]*:',re.I|re.M)  # Content-Type fejlec-sor barhol
+
+NOT_B64_TEXT_RE=re.compile(rb'[^A-Za-z0-9+/=!\s]')  # base64-ben (a regi sendmail tordelesevel egyutt) nem fordul elo
 
 def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
     if pend<0: pend=len(data)
@@ -1426,6 +1435,19 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
     hsize,newline=header_end(data,p,pend)
     if debug: print("parse_eml:", level, p,hsize, pend,  newline, data[p:p+32],data[hsize:hsize+32],data[pend-32:pend])
 #    if level>0 and not data.startswith(b'Content-') and b'Content-' in data: print("BadHeader:",data[:120]) # MIME-Version: es Date: is szokott lenni legelol...
+
+    # nincs ures sor a resz fejlece utan: a torzs ott kezdodik, ahol a fejlec-sorok elfogynak. Ha kesobb, mar a szovegben van
+    # ures sor, akkor csak ha addig nem jon tobb fejlec: a behuzas nelkuli charset="..." sor utan meg jonni szokott a CTE
+    if level>0:
+        m=PART_HDRS_RE.match(data,p,hsize)
+        if m and data[m.end():hsize].strip() and (hsize==pend or not HDR_LINE_RE.search(data,m.end(),hsize)): hsize=m.end()
+
+    # a fejlecet egy ures sor kettevagta: Content-Type csak a kovetkezo bekezdesben van
+    if hsize<pend and data.find(b'\nContent-Type:',max(p-1,0),hsize)<0 and not CT_LINE_RE.search(data,p,hsize):
+        q=header_end(data,hsize,pend)[0]
+        b=data.find(b'\n--',hsize-1,q)
+        if b>=0: q=b+1  # a boundary mar nem a fejlec resze
+        if CT_LINE_RE.search(data,hsize,q): hsize=q
 
     # process headers
     headers=[]
@@ -1437,7 +1459,6 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
             continue
         if hdr: headers.append(hdr)
         hdr=line
-        if len(line)==0: break
     if hdr: headers.append(hdr)  # nincs ures sor a fejlec utan (hsize==pend): az utolso fejlec is kell
 
     # fejlec es ures sor nelkul, rogton szoveggel kezdodo MIME resz: egyik "fejlec" sem az, igy az egesz resz szoveg
@@ -1452,11 +1473,22 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
 #        if debug: print(h)
         if h[0].lower()==b'content-type': parse_ctyp(h[1],b'_ct',ct)
         if h[0].lower()==b'content-disposition': parse_ctyp(h[1],b'_cd',ct)
-        if h[0].lower()==b'content-transfer-encoding': parse_ctyp(h[1],b'_ce',ct)
+        if h[0].lower()==b'content-transfer-encoding':
+            ce=ct.get(b'_ce')
+            parse_ctyp(h[1],b'_ce',ct)
+            if b'base64' in (ce,ct[b'_ce'].lower().replace(b'-',b'')): ct[b'_ce']=b'base64'  # tobb kozul a base64 nyer; a "base-64" is az
 #    if debug: print(level,hsize,len(data),ct)
 
     ctyp=ct.get(b'_ct',b'').decode("us-ascii",errors="ignore").lower()
+    guess=None
+    if not ctyp or (ctyp.startswith('multipart/') and not ct.get(b'boundary')): guess=GUESS_BO_RE.search(data,max(hsize-1,0),pend)
+    # nincs Content-Type, de a torzs boundary-kkel tagolt. Ha elotte is van Content-Type sor, az szovegkent idezett level (visszapattano)
+    if guess and not ctyp:
+        if CT_LINE_RE.search(data,hsize,guess.start()+1): guess=None
+        else: ctyp='multipart/mixed'
     cenc=ct.get(b'_ce',b'').decode("us-ascii",errors="ignore").lower()
+    # base64-nek jelolt, de sima szoveg / html. Csak szovegnel: egy csatolmanyt az ele tett idegen karakterrel el lehetne rejteni
+    if cenc=='base64' and ctyp.startswith('text/') and NOT_B64_TEXT_RE.search(data,hsize,min(hsize+200,pend)): cenc=''
 #    disp=ct.get(b'_cd',b'').decode("us-ascii",errors="ignore").lower()
     disp=ct[b'_cd'].decode("us-ascii",errors="ignore").lower() if b'_cd' in ct else None
 #    cset=ct.get(b'charset',b'').decode("us-ascii",errors="ignore").lower()
@@ -1478,15 +1510,22 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
 #     23 MULTI: b'multipart/report'
 #      1 MULTI: b'multipart/digest'
 #      1 MULTI: b'multipart/parallel'
-    if level<MAX_MIME_DEPTH and b'boundary' in ct and ctyp.startswith('multipart/'):
+    if level<MAX_MIME_DEPTH and (guess or b'boundary' in ct) and ctyp.startswith('multipart/'):
         # split data by boundary to parts
-        bo=b'--'+ct[b'boundary']
+        bo=b'--'+(guess[1] if guess else ct[b'boundary'])
         q=p=hsize # data=data[hsize:]
         first=True
         last=False
         while p<pend:
             p=data.find(bo,p,pend)
             _p=p
+            if p<0 and first and not guess: # a megadott boundary sehol nincs: hatha mas van helyette
+                guess=GUESS_BO_RE.search(data,hsize-1,pend)
+                if guess:
+                    if debug: print("BoundaryGuessed:",bo,guess[1])
+                    bo=b'--'+guess[1]
+                    p=q
+                    continue
             if p<0: # process data after the last boundary: (the end-boundary tag is missing too often...)
 #                if first: print("BoundaryNotFound:",q,pend,bo) #, data[:100])
                 if debug and not last: print("BoundaryNotFound:",q,pend,bo) #, data[:100])

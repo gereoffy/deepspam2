@@ -55,6 +55,10 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `hdr_re` | `re.Pattern` | RFC 2047 encoded-word (`=?charset?Q|B?...?=`) felismerése. |
 | `MBOX_HDR_RE` | `re.Pattern` | Fejlécsor eleje (`Név:`) a `readfolder()` levélhatár-felismeréséhez. |
 | `PART_HDR_RE` | `re.Pattern` | Fejlécsor eleje (`Név:`, a kettőspont előtt szóköz is lehet) a fejléc nélküli MIME részek felismeréséhez; lásd `parse_eml()`. |
+| `PART_HDRS_RE`, `HDR_LINE_RE` | `re.Pattern` | Összefüggő fejlécsorok a folytatósoraikkal, és egy fejlécnek látszó sor: hol ér véget a rész fejléce, ha nincs utána üres sor; lásd `parse_eml()`. |
+| `GUESS_BO_RE` | `re.Pattern` | A törzs első olyan `--xxx` sora, amelyet rögtön `Content-` kezdetű sor követ: a hiányzó vagy hibás boundary kitalálásához; lásd `parse_eml()`. |
+| `CT_LINE_RE` | `re.Pattern` | `Content-Type:` kezdetű sor bárhol: a kettévágott fejléchez és a hiányzó `Content-Type`-hoz; lásd `parse_eml()`. |
+| `NOT_B64_TEXT_RE` | `re.Pattern` | Base64-ben nem előforduló karakter: a tévesen base64-nek jelölt szöveges részekhez; lásd `parse_eml()`. |
 | `B64_START_RE`, `B64_BREAK_RE`, `NOT_B64_RE`, `NOT_HEX_RE`, `NOT_TEXT_RE`, `QP_HEX_RE`, `QP_SOFT_RE`, `RAW_MAIL_RE` | `re.Pattern` | A jelöletlen base64 / QP felismerése az `undo_transfer()`-ben. |
 | `PDF_RE`, `RTF_RE`, `PDF_B64_RE`, `RTF_B64_RE` | `re.Pattern` | A PDF (`%PDF-1`) és az RTF (`{\rtf`) kezdete, nyersen és base64-ben; lásd `fix_type()`. |
 | `QP_WIDE_RE` | `re.Pattern` | A hibás, 3 jegyű QP kód (`=151` → `ő`) nyoma a dekódolt szövegben: 0x10–0x17 vezérlőkód + hexa számjegy; lásd `text_payload()`. |
@@ -172,9 +176,9 @@ kezeli őket, a többi leaf részhez hasonló payload-kezeléssel. Az `eml2str()
 | `size` | `int` | A rész teljes mérete. |
 | `hsize` | `int` | A fejléc mérete (az üres sorral együtt). |
 | `ct` | `dict[bytes, bytes]` | `parse_ctyp()` eredménye: `b'_ct'`, `b'_cd'`, `b'_ce'` + paraméterek (`b'charset'`, `b'boundary'`, `b'name'`, `b'filename'`…). |
-| `ctyp` | `str` | Content-Type kisbetűvel, alapértelmezés `'text/plain'`. |
+| `ctyp` | `str` | Content-Type kisbetűvel, alapértelmezés `'text/plain'`; ha a típus hiányzik, de a törzs boundary-kkel tagolt, `'multipart/mixed'` (lásd lent). |
 | `charset` | `str \| None` | Charset kisbetűvel. |
-| `encoding` | `str` | Content-Transfer-Encoding kisbetűvel (lehet `''`). |
+| `encoding` | `str` | Content-Transfer-Encoding kisbetűvel (lehet `''`). A hibás `base-64` név `base64` lesz, több ilyen fejlécnél pedig lásd lent. |
 | `disp` | `str \| None` | Content-Disposition (`attachment`, `inline`…). |
 | `name` | `str \| None` | Dekódolt fájlnév (`filename`, ennek hiányában `name`, mindkettő `ct_param()`-mal, tehát RFC 2231 és RFC 2047 szerint is); dekódolási hibánál `"EXC!"`. |
 | `parts` | `list[dict]` | Alrészek (`multipart/*` és `message/*` esetén), ugyanilyen szerkezettel. |
@@ -184,7 +188,7 @@ kezeli őket, a többi leaf részhez hasonló payload-kezeléssel. Az `eml2str()
 Toleráns a hibás levelekkel szemben (hiányzó záró boundary, boundary előtti fejlécek, CRLF/LF
 keverés stb.); a rendellenességeket csendben kezeli, csak `debug=True` esetén jelzi `print()`-tel
 (`BoundaryNotFound:`, `BoundaryNoNewline:`, `BoundaryFixCont:`, `BoundarySkip:`, `PreBoundaryText:`, `PostBoundaryText:`,
-`FilenameExc:`).
+`BoundaryGuessed:`, `FilenameExc:`).
 A modul `debug` nélkül semmit nem ír stdoutra: a `debug` paraméter nélküli függvények (`decode_body()`, `hdrdecode4()`,
 `readfolder()`) fejlesztéskori kiírásai ki vannak kommentezve a kódban.
 A fejléc végét a `header_end()` keresi.
@@ -196,6 +200,30 @@ alakban), az kimarad, mert rövid levélnél ez váltaná le a valódi szöveget
 Ha egy alrész (`level>0`) fejléc és üres sor nélkül, rögtön szöveggel kezdődik, vagyis az első üres sorig egyetlen sora sem fejléc (`PART_HDR_RE`),
 akkor az egész rész a törzs: `headers` üres, `hsize` 0. Ha legalább egy sor fejlécnek látszik (akár a szövegben egy `Figyelem: …`), marad a szokásos
 feldolgozás, így a sérült első sorú, de valódi fejléc (`:essage-ID: …`) nem kerül a szövegbe.
+
+**Hiányzó vagy hibás boundary:** ha egy `multipart/*` résznek nincs `boundary` paramétere, vagy a megadott boundary sehol nem fordul elő a törzsben
+(más, csak kis- és nagybetűben tér el, vagy a törzsben toldalék van rajta), akkor a törzs első olyan `--xxx` sora lesz az, amelyet rögtön `Content-` kezdetű
+sor követ (`GUESS_BO_RE`). A `ct[b'boundary']` ilyenkor is a fejlécben megadott érték marad. Ha nincs ilyen sor, minden marad a régiben. Helyes levélnél a
+keresés nem fut le. A `text/plain`-nek jelölt szövegbe másolt vagy idézett nyers levelet nem bontja ki.
+
+**Nincs `Content-Type`, de a törzs boundary-kkel tagolt:** ha a törzsben van `GUESS_BO_RE`-nek megfelelő sor, a rész `multipart/mixed` lesz, különben az
+egész levél (a base64 csatolmányokkal együtt) szövegnek számítana, és a csatolmány rejtve maradna. A `ct`-ben ilyenkor sincs `b'_ct'` és `b'boundary'`.
+Kivétel, ha a törzsben már az első boundary előtt is van `Content-Type:` sor (`CT_LINE_RE`): az szövegként idézett levél (pl. visszapattanó), az marad szöveg.
+
+**Üres sorral kettévágott fejléc:** ha a fejlécben nincs `Content-Type`, de a következő bekezdésben (a következő üres sorig, vagy az első `--` kezdetű
+sorig) van, akkor az a bekezdés is a fejléchez tartozik. A levélre és az alrészekre is érvényes. Ha a fejlécben már van `Content-Type`, az üres sor
+utáni fejlécsorok a szövegbe kerülnek.
+
+**Nincs üres sor az alrész fejléce után:** a törzs ott kezdődik, ahol a fejlécsorok és folytatósoraik elfogynak (`PART_HDRS_RE`), különben a szöveg az
+első üres sorig, vagy ha nincs ilyen, az egész rész fejlécnek számítana, és elveszne. Ha van később üres sor (már a szövegben), akkor csak abban az
+esetben vág, ha addig nem jön több fejlécnek látszó sor (`HDR_LINE_RE`). Erre azért van szükség, mert gyakori a behúzás nélküli, külön sorba tört
+`charset="..."`, ami után még jön a `Content-Transfer-Encoding`. Emiatt viszont egy `Figyelem: …` kezdetű sort tartalmazó első bekezdés továbbra is elvész.
+
+**Content-Transfer-Encoding:**
+- Több ilyen fejléc közül az utolsó számít, kivéve, ha bármelyik `base64`: akkor az nyer, hogy a csatolmány ne vesszen el.
+- Ha egy `text/*` rész `base64`-nek van jelölve, de az első 200 bájtjában base64-ben nem előforduló karakter van (`<`, pont, zárójel…), akkor sima
+  szöveg: az `encoding` üres lesz, és a törzs nyersen marad. Csatolmányokra ez nem vonatkozik, mert azokat egy elé tett idegen karakterrel el
+  lehetne rejteni a vírusszűrő elől.
 
 ### `get_payload(eml)`
 A `parse_eml(decode='lazy')` által adott rész transfer-decoded törzse.
