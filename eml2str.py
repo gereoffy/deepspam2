@@ -1314,20 +1314,29 @@ def parse_ctyp(data,hdr=b'_',ct=None):
     return ct
 
 
+# MIME hibak a parse_eml() "_mime_errors" listajaba: (pontszam, indoklas). Ugyanaz a hiba egy levelben csak egyszer szamit,
+# kulonben egy sok reszes, de javithato level is elerne az elutasitas hatarat
+def mime_error(errors,score,why):
+    if errors is not None and (score,why) not in errors: errors.append((score,why))
+
 B64_CHAR_RE=re.compile(rb'[A-Za-z0-9+/]')
 NOT_B64_CHAR_RE=re.compile(rb'[^A-Za-z0-9+/]+')
 
-def decode_b64(data):
+def decode_b64(data,errors=None):
     # a lezaras (=) utan is van adat: a Python ott abbahagyna, az Outlook a '=' jeleket kihagyva, egyben dekodolja
     q=data.find(b'=')
-    if q>=0 and B64_CHAR_RE.search(data,q): data=data.replace(b'=',b'')
+    if q>=0 and B64_CHAR_RE.search(data,q):
+        data=data.replace(b'=',b'')
+        mime_error(errors,3,"base64: data after the padding")
     try: return a2b_base64(data+b'===')  # hianyzo padding potlasa (a tobblet nem zavar)
-    except ValueError: return a2b_base64(NOT_B64_CHAR_RE.sub(b'',data)[:-1]+b'===')  # egyetlen folos karakter maradt a vegen, az nem ad ki byte-ot
+    except ValueError:
+        mime_error(errors,2,"base64: extra character at the end")
+        return a2b_base64(NOT_B64_CHAR_RE.sub(b'',data)[:-1]+b'===')  # egyetlen folos karakter maradt a vegen, az nem ad ki byte-ot
 
 # https://www.w3.org/Protocols/rfc1341/5_Content-Transfer-Encoding.html
-def decode_body(data,encoding,binary=True):
+def decode_body(data,encoding,binary=True,errors=None):
     try:
-        if encoding=='base64': return decode_b64(data)
+        if encoding=='base64': return decode_b64(data,errors)
 #        if encoding=='quoted-printable': return a2b_qp(data)
         if encoding in ['quoted-printable','utf8','utf-8']:
             if binary: data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')   # str-nel ugyanez '\r\n' /
@@ -1445,7 +1454,10 @@ CT_LINE_RE=re.compile(rb'^content-type[ \t]*:',re.I|re.M)  # Content-Type fejlec
 
 NOT_B64_TEXT_RE=re.compile(rb'[^A-Za-z0-9+/=!\s]')  # base64-ben (a regi sendmail tordelesevel egyutt) nem fordul elo
 
-def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
+CTE_OK=(b'',b'7bit',b'8bit',b'binary',b'base64',b'quoted-printable')
+
+def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1,errors=None):
+    if errors is None: errors=[]  # (pontszam, indoklas) parok, az egesz levelre kozos
     if pend<0: pend=len(data)
     
     # find header size:
@@ -1457,14 +1469,14 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
     # ures sor, akkor csak ha addig nem jon tobb fejlec: a behuzas nelkuli charset="..." sor utan meg jonni szokott a CTE
     if level>0:
         m=PART_HDRS_RE.match(data,p,hsize)
-        if m and data[m.end():hsize].strip() and (hsize==pend or not HDR_LINE_RE.search(data,m.end(),hsize)): hsize=m.end()
+        if m and data[m.end():hsize].strip() and (hsize==pend or not HDR_LINE_RE.search(data,m.end(),hsize)): hsize=m.end(); mime_error(errors,1,"no empty line after the part header")
 
     # a fejlecet egy ures sor kettevagta: Content-Type csak a kovetkezo bekezdesben van
     if hsize<pend and data.find(b'\nContent-Type:',max(p-1,0),hsize)<0 and not CT_LINE_RE.search(data,p,hsize):
         q=header_end(data,hsize,pend)[0]
         b=data.find(b'\n--',hsize-1,q)
         if b>=0: q=b+1  # a boundary mar nem a fejlec resze
-        if CT_LINE_RE.search(data,hsize,q): hsize=q
+        if CT_LINE_RE.search(data,hsize,q): hsize=q; mime_error(errors,1,"header is split by an empty line")
 
     # process headers
     headers=[]
@@ -1480,19 +1492,26 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
 
     # fejlec es ures sor nelkul, rogton szoveggel kezdodo MIME resz: egyik "fejlec" sem az, igy az egesz resz szoveg
     # (nem eleg az elso sort nezni: az lehet serult is, pl. ":essage-ID: ...", utana valodi fejlecekkel)
-    if level>0 and data[p:hsize].strip() and not any(PART_HDR_RE.match(h) for h in headers): headers=[]; hsize=p
+    if level>0 and data[p:hsize].strip() and not any(PART_HDR_RE.match(h) for h in headers): headers=[]; hsize=p; mime_error(errors,1,"MIME part without header")
 
     # parse Content-*: headers (get type/encoding/charset/filename)
     ct={}
+    seen=set()
     for hdr in headers:
         h=hdr.split(b':',1)
         if len(h)<2: continue  # hibas, kettospont nelkuli fejlec
 #        if debug: print(h)
+        field=h[0].strip().lower()
+        if len(hdr)>8192 and field not in (b'to',b'cc'): mime_error(errors,1,"header line too long")  # sok cimzett: rendes levelben is van
+        if field in (b'content-type',b'content-disposition',b'content-transfer-encoding'):
+            if field in seen: mime_error(errors,2 if field==b'content-transfer-encoding' else 1,"%s redefined"%field.decode())
+            seen.add(field)
         if h[0].lower()==b'content-type': parse_ctyp(h[1],b'_ct',ct)
         if h[0].lower()==b'content-disposition': parse_ctyp(h[1],b'_cd',ct)
         if h[0].lower()==b'content-transfer-encoding':
             ce=ct.get(b'_ce')
             parse_ctyp(h[1],b'_ce',ct)
+            if ct[b'_ce'].lower() not in CTE_OK: mime_error(errors,2,"unknown transfer-encoding: %r"%ct[b'_ce'][:40])
             if b'base64' in (ce,ct[b'_ce'].lower().replace(b'-',b'')): ct[b'_ce']=b'base64'  # tobb kozul a base64 nyer; a "base-64" is az
 #    if debug: print(level,hsize,len(data),ct)
 
@@ -1502,11 +1521,12 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
     # nincs Content-Type, de a torzs boundary-kkel tagolt. Ha elotte is van Content-Type sor, az szovegkent idezett level (visszapattano)
     if guess and not ctyp:
         if CT_LINE_RE.search(data,hsize,guess.start()+1): guess=None
-        else: ctyp='multipart/mixed'
+        else: ctyp='multipart/mixed'; mime_error(errors,3,"no content-type, but found a boundary")
+    elif guess: mime_error(errors,3,"multipart without boundary parameter")
     cenc=ct.get(b'_ce',b'').decode("us-ascii",errors="ignore").lower()
     # base64-nek jelolt, de sima szoveg / html. Csak a nev nelkuli, nem csatolt szovegnel: a dekoder atugorja az idegen karaktereket,
     # igy egy (akar text/plain-nek jelolt) csatolmanyt az ele tett ponttal el lehetne rejteni
-    if cenc=='base64' and ctyp.startswith('text/') and not any(k.startswith((b'name',b'filename')) for k in ct) and ct.get(b'_cd',b'').lower()!=b'attachment' and NOT_B64_TEXT_RE.search(data,hsize,min(hsize+200,pend)): cenc=''
+    if cenc=='base64' and ctyp.startswith('text/') and not any(k.startswith((b'name',b'filename')) for k in ct) and ct.get(b'_cd',b'').lower()!=b'attachment' and NOT_B64_TEXT_RE.search(data,hsize,min(hsize+200,pend)): cenc=''; mime_error(errors,2,"plain text marked as base64")
 #    disp=ct.get(b'_cd',b'').decode("us-ascii",errors="ignore").lower()
     disp=ct[b'_cd'].decode("us-ascii",errors="ignore").lower() if b'_cd' in ct else None
 #    cset=ct.get(b'charset',b'').decode("us-ascii",errors="ignore").lower()
@@ -1528,6 +1548,8 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
 #     23 MULTI: b'multipart/report'
 #      1 MULTI: b'multipart/digest'
 #      1 MULTI: b'multipart/parallel'
+    if level==0: eml["_mime_errors"]=errors
+    if level>=MAX_MIME_DEPTH and ctyp.startswith(('multipart/','message/')): mime_error(errors,3,"too deep MIME structure")
     if level<MAX_MIME_DEPTH and (guess or b'boundary' in ct) and ctyp.startswith('multipart/'):
         # split data by boundary to parts
         bo=b'--'+(guess[1] if guess else ct[b'boundary'])
@@ -1540,10 +1562,13 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
             if p<0 and first and not guess: # a megadott boundary sehol nincs: hatha mas van helyette
                 guess=GUESS_BO_RE.search(data,hsize-1,pend)
                 if guess:
+                    mime_error(errors,3,"wrong boundary in the header")
                     if debug: print("BoundaryGuessed:",bo,guess[1])
                     bo=b'--'+guess[1]
                     p=q
                     continue
+            if p<0 and first: mime_error(errors,3,"boundary not found")
+            elif p<0 and not last: mime_error(errors,1,"no closing boundary")
             if p<0: # process data after the last boundary: (the end-boundary tag is missing too often...)
 #                if first: print("BoundaryNotFound:",q,pend,bo) #, data[:100])
                 if debug and not last: print("BoundaryNotFound:",q,pend,bo) #, data[:100])
@@ -1575,11 +1600,12 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
                 if part and len(part.strip())>2: # not empty block
                     if first and b'Content-Type:' in part: # headers before first boundary!
                         q+=part.find(b'Content-')  # workaround buggy emails
+                        mime_error(errors,3,"header before the first boundary")
                         if debug: print("BoundaryFixCont:",q,data[q:q+20],part[:50])
                         first=False
                     if not first or len(part)>=300 or not (b'MIME' in part or b'multipart message' in part.lower() or b' mime format' in part.lower()): # skip empty/useless compatibility text!
                         if debug and first: print("PreBoundaryText:",len(part),part)
-                        pe=parse_eml(data,debug,decode,level+1,p=q,pend=pp)
+                        pe=parse_eml(data,debug,decode,level+1,p=q,pend=pp,errors=errors)
                         eml["parts"].append(pe)
 #                    else: print("SkipUseless:",len(part),part)
                 while p<pend and data[p]<=32 and data[p]!=10: p+=1 # skip whitespace
@@ -1591,13 +1617,13 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
     elif level<MAX_MIME_DEPTH and ctyp.startswith('message/') and cenc not in ('base64','quoted-printable'):
         # message/disposition-notification
         # message/rfc822
-        pe=parse_eml(data,debug,decode,level+1,p=hsize,pend=pend)
+        pe=parse_eml(data,debug,decode,level+1,p=hsize,pend=pend,errors=errors)
         eml["parts"].append(pe)
     elif decode=='lazy':
         eml["_body"]=(data,hsize,pend)  # csak a get_payload() dekodolja (a csatolmanyokat igy nem kell)
     elif decode:
         # data, decode?
-        eml["payload"]=decode_body(data[hsize:pend], cenc)
+        eml["payload"]=decode_body(data[hsize:pend], cenc, errors=errors)
 #        if not ctyp and len(eml["payload"].strip())<3: eml["payload"]=data[p:pend] # no headers, no body...
 
     return eml

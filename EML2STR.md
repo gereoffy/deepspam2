@@ -159,7 +159,7 @@ A payload itt is a `text_payload()` eredménye: a jelöletlen base64 / QP szöve
 
 HTML / XML résznél a payload blokk a `html2text(debug=True)` által "prettify"-olt, annotált HTML, a `colors` szerint jelölve, és a rész charsetje szerint UTF-8-ra átkódolva (`safe_decode`), hogy a néző ékezetesen mutassa; a sorok elején álló pozíciók a nyers bájtokra vonatkoznak.
 
-### `parse_eml(data, debug=False, decode=False, level=0, p=0, pend=-1)`
+### `parse_eml(data, debug=False, decode=False, level=0, p=0, pend=-1, errors=None)`
 Saját, rekurzív MIME parser. A `data`-t nem másolja, csak pozíciókkal (`p`, `pend`) dolgozik.
 A `base64` vagy `quoted-printable` kódolású `message/*` részeket nem bontja tovább: levélként (leaf part)
 kezeli őket, a többi leaf részhez hasonló payload-kezeléssel. Az `eml2str()` ezeket a nem szöveges részeket kihagyja.
@@ -171,6 +171,7 @@ kezeli őket, a többi leaf részhez hasonló payload-kezeléssel. Az `eml2str()
 | `decode` | `bool \| str` | Ha `True`, a leaf részeknél a transfer-encodingot (base64/QP) is dekódolja → `"payload"` kulcs. Ha `'lazy'`, csak megjegyzi a törzs helyét (`"_body"` kulcs), és a dekódolás a `get_payload()` hívásakor történik. |
 | `level` | `int` | Rekurziós mélység (belső használatra). `MAX_MIME_DEPTH` (10) felett a multipart / message részeket már nem bontja tovább: egyszerű (nem szöveges) részként kezeli őket. |
 | `p`, `pend` | `int` | Az aktuális rész kezdő/záró pozíciója `data`-ban (`pend=-1` → `len(data)`). |
+| `errors` | `list` | A közös hibalista (belső használatra), lásd `_mime_errors`. |
 
 **Visszatérés:** `dict` az alábbi kulcsokkal:
 
@@ -189,6 +190,7 @@ kezeli őket, a többi leaf részhez hasonló payload-kezeléssel. Az `eml2str()
 | `parts` | `list[dict]` | Alrészek (`multipart/*` és `message/*` esetén), ugyanilyen szerkezettel. |
 | `payload` | `bytes` | Csak `decode=True` és leaf rész esetén: a transfer-decoded törzs. `decode='lazy'` esetén az első `get_payload()` hívás tölti ki. |
 | `_body` | `tuple[bytes, int, int]` | Csak `decode='lazy'` és leaf rész esetén: `(data, start, end)`, a még nem dekódolt törzs helye. |
+| `_mime_errors` | `list[tuple[int, str]]` | Csak a gyökérelemben: a levél MIME hibái `(pontszám, indoklás)` párokként, lásd lent. Hibátlan levélnél üres lista. |
 
 Toleráns a hibás levelekkel szemben (hiányzó záró boundary, boundary előtti fejlécek, CRLF/LF
 keverés stb.); a rendellenességeket csendben kezeli, csak `debug=True` esetén jelzi `print()`-tel
@@ -230,6 +232,35 @@ esetben vág, ha addig nem jön több fejlécnek látszó sor (`HDR_LINE_RE`). E
   szöveg: az `encoding` üres lesz, és a törzs nyersen marad. Ez csak a fájlnév (`name`, `filename`) és `Content-Disposition: attachment` nélküli
   részekre érvényes. A base64 dekóder átugorja az idegen karaktereket, ezért egy `text/plain; name="a.zip"` csatolmányt az adat elé tett egyetlen
   ponttal el lehetne rejteni a vírusszűrő elől.
+
+### MIME hibák (`_mime_errors`)
+Az RFC-vel ellentétes, de többnyire javítható hibák listája, `(pontszám, indoklás)` párokkal. A `pymavis-ng` a pontokat összeadhatja, az indoklást
+naplózhatja. A feldolgozást nem befolyásolja, az `eml2str()` nem használja. Ugyanaz a hiba egy levélben csak egyszer kerül be (`mime_error()`), hogy
+egy sok részes, de javítható levél ne gyűjtsön össze sok pontot.
+
+| Pont | Indoklás | Mikor |
+|---|---|---|
+| 3 | `wrong boundary in the header` | a megadott boundary nincs a törzsben, de van helyette más |
+| 3 | `multipart without boundary parameter` | nincs `boundary` paraméter, a törzsből derül ki |
+| 3 | `boundary not found` | multipart, de a törzsben nincs használható boundary |
+| 3 | `header before the first boundary` | `Content-Type` sor az első érvényes boundary előtt: az első rész boundary sora hibás vagy hiányzik |
+| 3 | `no content-type, but found a boundary` | nincs `Content-Type`, de a törzs boundary-kkel tagolt |
+| 3 | `too deep MIME structure` | `MAX_MIME_DEPTH`-nél mélyebb |
+| 3 | `base64: data after the padding` | a lezáró `=` után is van adat |
+| 2 | `base64: extra character at the end` | egyetlen fölös karakter a base64 végén |
+| 2 | `plain text marked as base64` | `base64`-nek jelölt, de sima szöveg |
+| 2 | `unknown transfer-encoding: …` | nem szabványos kódolásnév (`CTE_OK`), pl. `base-64` |
+| 2 | `content-transfer-encoding redefined` | kétszer szerepel egy részben |
+| 1 | `content-type redefined`, `content-disposition redefined` | kétszer szerepel egy részben |
+| 1 | `header line too long` | 8192 bájtnál hosszabb fejléc (a sok címzettes `To:` és `Cc:` kivételével) |
+| 1 | `MIME part without header` | az alrész rögtön szöveggel kezdődik |
+| 1 | `no closing boundary` | hiányzik a záró boundary |
+| 1 | `header is split by an empty line` | üres sorral kettévágott fejléc |
+| 1 | `no empty line after the part header` | nincs üres sor az alrész fejléce után |
+
+- A két `base64:` hiba csak a dekódoláskor derül ki, ezért `decode='lazy'` esetén nem kerül a listába.
+- A szövegben idézett, továbbküldött vagy tört fejlécsorok nem adnak pontot, mert a szöveges részek tartalmát a `parse_eml()` nem értelmezi. Kivétel,
+  ha magának a levélnek nincs `Content-Type` fejléce, és a szövege fejlécsorokkal kezdődik (1 pont), vagy boundary-kkel tagolt (3 pont).
 
 ### `get_payload(eml)`
 A `parse_eml(decode='lazy')` által adott rész transfer-decoded törzse.
@@ -336,18 +367,19 @@ Lépések:
 > Az RTF konverzió striprtf nélkül is működik (`rtf_fallback_text()`), ezért az RTF részeket a hívók
 > `rtf_support` nélkül is feldolgozzák.
 
-### `decode_body(data, encoding, binary=True)`
+### `decode_body(data, encoding, binary=True, errors=None)`
 Content-Transfer-Encoding dekódolás.
 
 | Paraméter | Típus | Leírás |
 |---|---|---|
 | `data` | `bytes` | Kódolt törzs. |
 | `encoding` | `str` | `base64`, `quoted-printable` (vagy a hibás `utf8`/`utf-8`, amit QP-ként kezel), `7bit`/`8bit`/`binary`. |
+| `errors` | `list \| None` | Ha meg van adva, a base64 hibák ebbe a listába kerülnek, lásd `_mime_errors`. |
 | `binary` | `bool` | Csak QP-nél számít: ha `True` (alapértelmezés), dekódolás előtt minden sorvéget egységesen CRLF-re alakít (a csupasz LF-et is), így a dekódolt adatban is CRLF sorvégek lesznek. `False` esetén a sorvégek változatlanok. |
 
 **Visszatérés:** `bytes` – dekódolt adat; hiba vagy ismeretlen kódolás esetén az eredeti `data`.
 
-A base64-et a `decode_b64(data)` dekódolja. Az idegen karaktereket átugorja, a hiányzó lezárást pótolja, és két hibát kezel:
+A base64-et a `decode_b64(data, errors=None)` dekódolja. Az idegen karaktereket átugorja, a hiányzó lezárást pótolja, és két hibát kezel:
 - **A lezárás (`=`) után is van adat:** a `=` jeleket kihagyja, és az egészet egyben dekódolja, ahogy az Outlook. (A Python itt verziótól függően
   abbahagyná, vagy hibát dobna; a Thunderbird darabonként dekódol, a csak abban olvasható adatot nem bontja ki.) Két külön lezárt darabnál
   emiatt csak az első olvasható biztosan.
