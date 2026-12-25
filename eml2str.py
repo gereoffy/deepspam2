@@ -1314,10 +1314,20 @@ def parse_ctyp(data,hdr=b'_',ct=None):
     return ct
 
 
+B64_CHAR_RE=re.compile(rb'[A-Za-z0-9+/]')
+NOT_B64_CHAR_RE=re.compile(rb'[^A-Za-z0-9+/]+')
+
+def decode_b64(data):
+    # a lezaras (=) utan is van adat: a Python ott abbahagyna, az Outlook a '=' jeleket kihagyva, egyben dekodolja
+    q=data.find(b'=')
+    if q>=0 and B64_CHAR_RE.search(data,q): data=data.replace(b'=',b'')
+    try: return a2b_base64(data+b'===')  # hianyzo padding potlasa (a tobblet nem zavar)
+    except ValueError: return a2b_base64(NOT_B64_CHAR_RE.sub(b'',data)[:-1]+b'===')  # egyetlen folos karakter maradt a vegen, az nem ad ki byte-ot
+
 # https://www.w3.org/Protocols/rfc1341/5_Content-Transfer-Encoding.html
 def decode_body(data,encoding,binary=True):
     try:
-        if encoding=='base64': return a2b_base64(data+b'===')  # hianyzo padding potlasa (a tobblet nem zavar)
+        if encoding=='base64': return decode_b64(data)
 #        if encoding=='quoted-printable': return a2b_qp(data)
         if encoding in ['quoted-printable','utf8','utf-8']:
             if binary: data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')   # str-nel ugyanez '\r\n' /
@@ -1494,8 +1504,9 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1):
         if CT_LINE_RE.search(data,hsize,guess.start()+1): guess=None
         else: ctyp='multipart/mixed'
     cenc=ct.get(b'_ce',b'').decode("us-ascii",errors="ignore").lower()
-    # base64-nek jelolt, de sima szoveg / html. Csak szovegnel: egy csatolmanyt az ele tett idegen karakterrel el lehetne rejteni
-    if cenc=='base64' and ctyp.startswith('text/') and NOT_B64_TEXT_RE.search(data,hsize,min(hsize+200,pend)): cenc=''
+    # base64-nek jelolt, de sima szoveg / html. Csak a nev nelkuli, nem csatolt szovegnel: a dekoder atugorja az idegen karaktereket,
+    # igy egy (akar text/plain-nek jelolt) csatolmanyt az ele tett ponttal el lehetne rejteni
+    if cenc=='base64' and ctyp.startswith('text/') and not any(k.startswith((b'name',b'filename')) for k in ct) and ct.get(b'_cd',b'').lower()!=b'attachment' and NOT_B64_TEXT_RE.search(data,hsize,min(hsize+200,pend)): cenc=''
 #    disp=ct.get(b'_cd',b'').decode("us-ascii",errors="ignore").lower()
     disp=ct[b'_cd'].decode("us-ascii",errors="ignore").lower() if b'_cd' in ct else None
 #    cset=ct.get(b'charset',b'').decode("us-ascii",errors="ignore").lower()

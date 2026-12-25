@@ -59,6 +59,7 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `GUESS_BO_RE` | `re.Pattern` | A törzs első olyan `--xxx` sora, amelyet rögtön `Content-` kezdetű sor követ: a hiányzó vagy hibás boundary kitalálásához; lásd `parse_eml()`. |
 | `CT_LINE_RE` | `re.Pattern` | `Content-Type:` kezdetű sor bárhol: a kettévágott fejléchez és a hiányzó `Content-Type`-hoz; lásd `parse_eml()`. |
 | `NOT_B64_TEXT_RE` | `re.Pattern` | Base64-ben nem előforduló karakter: a tévesen base64-nek jelölt szöveges részekhez; lásd `parse_eml()`. |
+| `B64_CHAR_RE`, `NOT_B64_CHAR_RE` | `re.Pattern` | Egy base64 karakter, illetve minden más: a hibás lezárású base64 dekódolásához; lásd `decode_body()`. |
 | `B64_START_RE`, `B64_BREAK_RE`, `NOT_B64_RE`, `NOT_HEX_RE`, `NOT_TEXT_RE`, `QP_HEX_RE`, `QP_SOFT_RE`, `RAW_MAIL_RE` | `re.Pattern` | A jelöletlen base64 / QP felismerése az `undo_transfer()`-ben. |
 | `PDF_RE`, `RTF_RE`, `PDF_B64_RE`, `RTF_B64_RE` | `re.Pattern` | A PDF (`%PDF-1`) és az RTF (`{\rtf`) kezdete, nyersen és base64-ben; lásd `fix_type()`. |
 | `QP_WIDE_RE` | `re.Pattern` | A hibás, 3 jegyű QP kód (`=151` → `ő`) nyoma a dekódolt szövegben: 0x10–0x17 vezérlőkód + hexa számjegy; lásd `text_payload()`. |
@@ -226,8 +227,9 @@ esetben vág, ha addig nem jön több fejlécnek látszó sor (`HDR_LINE_RE`). E
 **Content-Transfer-Encoding:**
 - Több ilyen fejléc közül az utolsó számít, kivéve, ha bármelyik `base64`: akkor az nyer, hogy a csatolmány ne vesszen el.
 - Ha egy `text/*` rész `base64`-nek van jelölve, de az első 200 bájtjában base64-ben nem előforduló karakter van (`<`, pont, zárójel…), akkor sima
-  szöveg: az `encoding` üres lesz, és a törzs nyersen marad. Csatolmányokra ez nem vonatkozik, mert azokat egy elé tett idegen karakterrel el
-  lehetne rejteni a vírusszűrő elől.
+  szöveg: az `encoding` üres lesz, és a törzs nyersen marad. Ez csak a fájlnév (`name`, `filename`) és `Content-Disposition: attachment` nélküli
+  részekre érvényes. A base64 dekóder átugorja az idegen karaktereket, ezért egy `text/plain; name="a.zip"` csatolmányt az adat elé tett egyetlen
+  ponttal el lehetne rejteni a vírusszűrő elől.
 
 ### `get_payload(eml)`
 A `parse_eml(decode='lazy')` által adott rész transfer-decoded törzse.
@@ -344,6 +346,12 @@ Content-Transfer-Encoding dekódolás.
 | `binary` | `bool` | Csak QP-nél számít: ha `True` (alapértelmezés), dekódolás előtt minden sorvéget egységesen CRLF-re alakít (a csupasz LF-et is), így a dekódolt adatban is CRLF sorvégek lesznek. `False` esetén a sorvégek változatlanok. |
 
 **Visszatérés:** `bytes` – dekódolt adat; hiba vagy ismeretlen kódolás esetén az eredeti `data`.
+
+A base64-et a `decode_b64(data)` dekódolja. Az idegen karaktereket átugorja, a hiányzó lezárást pótolja, és két hibát kezel:
+- **A lezárás (`=`) után is van adat:** a `=` jeleket kihagyja, és az egészet egyben dekódolja, ahogy az Outlook. (A Python itt verziótól függően
+  abbahagyná, vagy hibát dobna; a Thunderbird darabonként dekódol, a csak abban olvasható adatot nem bontja ki.) Két külön lezárt darabnál
+  emiatt csak az első olvasható biztosan.
+- **A végén egyetlen fölös karakter marad:** az nem ad ki bájtot, kimarad. Korábban ilyenkor a teljes adat dekódolatlanul maradt.
 
 ### `undo_transfer(data)`
 Hiányzó, hibás vagy többszörös Content-Transfer-Encoding: magából a szövegből ismeri fel a base64 / QP kódolást, és feloldja
