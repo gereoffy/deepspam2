@@ -1363,8 +1363,8 @@ def decode_b64(data,errors=None):
 def decode_body(data,encoding,binary=True,errors=None):
     try:
         if encoding=='base64': return decode_b64(data,errors)
-#        if encoding=='quoted-printable': return a2b_qp(data)
-        if encoding in ['quoted-printable','utf8','utf-8']:
+        # (a hibas 'utf-8' / 'utf8' cimke nem QP: 824 valodi reszbol 1 volt az, azt a text_payload() magatol felismeri)
+        if encoding=='quoted-printable':
             if binary: data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')   # str-nel ugyanez '\r\n' /
             return a2b_qp(data)
     except Exception as e:
@@ -1375,24 +1375,98 @@ def decode_body(data,encoding,binary=True,errors=None):
     return data
 
 
-# Hianyzo, hibas vagy tobbszoros Content-Transfer-Encoding: a base64 / QP felismerese magabol a szovegbol, csak ha a TELJES szoveg
-# kodolt: a szovegbe masolt tanusitvany, kulcs, url vagy elszort =nn miatt nem nyul hozza. A base64-et a szerkezete alapjan ismeri fel,
+# Hianyzo, hibas vagy tobbszoros Content-Transfer-Encoding: a base64 / QP felismerese magabol a szovegbol. A base64-et csak akkor,
+# ha a TELJES szoveg kodolt: a szovegbe masolt tanusitvany, kulcs miatt nem nyul hozza. A szerkezete alapjan ismeri fel,
 # az eredmeny binaris is lehet. Egyetlen sor, rovid vagy egyenetlen sorok es csak hexa szamjegyek eseten (kod, hash, kulcs is lehet)
-# viszont csak akkor dekodol, ha szoveg jon ki belole.
+# viszont csak akkor dekodol, ha szoveg jon ki belole. A QP-t lasd a qp_detect()-nel.
 B64_START_RE=re.compile(rb'\s*[A-Za-z0-9+/]{24,}={0,2}(?:!?\s|$)')
 B64_BREAK_RE=re.compile(rb'!\r?\n[ \t]')  # a regi sendmail igy tordeli a 990 karakternel hosszabb sorokat
 NOT_B64_RE=re.compile(rb'[^A-Za-z0-9+/]')
 NOT_HEX_RE=re.compile(rb'[^0-9A-Fa-f]')
 NOT_TEXT_RE=re.compile(rb'[\x00-\x08\x0b\x0c\x0e-\x1f]')  # dekodolt szovegben a vezerlokarakterek kozul csak TAB, LF, CR lehet
-QP_HEX_RE=re.compile(rb'=[0-9A-F]{2}')
-QP_SOFT_RE=re.compile(rb'[^=\r\n]=\r?\n')
 RAW_MAIL_RE=re.compile(rb'=\?[\w-]+\?[bqBQ]\?|\nReceived: |\nReturn-Path: ')  # beagyazott nyers level (pl. visszapattano): csak egy resze QP
 PDF_RE=re.compile(rb'\s*%PDF-\d')
 RTF_RE=re.compile(rb'\s*\{\\rtf')
 PDF_B64_RE=re.compile(rb'\s*JVBERi0')     # ugyanez base64-ben
 RTF_B64_RE=re.compile(rb'\s*e1xydG[Y-b]')
 
-def undo_transfer(data):
+# Be nem jelentett (vagy duplan alkalmazott) quoted-printable felismerese.
+# Amit egy QP-kodolo garantal: a kimenet 7 bites; az = jel csak =XX (nagybetus hexa) vagy sorvegi lagy sortores; a szoveg sajat
+# = jelebol =3D lesz; betut es szamot nem kodol; vezerlokaraktert (TAB, CR, LF kivetelevel) nem ir.
+# A valodi levelekben a be nem jelentett QP tobbnyire KEVERT: QP-kodolt torzs nyers HTML keretben, nyers URL-ekkel, 8 bites
+# bajtokkal (a 304 ezer levelben talalt 203 ilyen reszbol 191). Ezert ket ut van:
+#  - eros jel, ami veletlenul nem all elo: >=3 db =3D, vagy >=3 ervenyes tobb bajtos UTF-8 kodsor (=C3=A9), vagy >=3 szobelseji
+#    ekezetes kod (cser=E9p), ha az = jelek legalabb 2%-a ilyen (nagy veletlen adatban par elofordul)  ->  QP, kiveve a beagyazott
+#    nyers levelet (RAW_MAIL_RE). URL-parameter erteke elott egyik sem szamit: a nyers &midSig=3Dab.. erteke is kezdodhet igy,
+#    es a level minden linkjeben ugyanaz az ertek ismetlodik.
+#  - gyenge jel: >=2 lagy sortores, ami utan van folytatosor, vagy >=3 db =80..=FF kod, ami nem URL-parameter erteke (?id=95..)
+#    ->  csak akkor QP, ha a resz szabalyos (7 bites, minden = jel ervenyes, egyik kod sem vezerlokarakter)
+# A naptar kimarad: ott a QP a tulajdonsagok sajat kodolasa, es tele van NEV=NAGYBETU alakkal (PARTSTAT=ACCEPTED).
+# A dontesek a QP_samples.mbox reszein ellenorizhetok ujra: tests/qp_detect.py
+# a jelnek szamito kodok egy menetben: =3D, =80..=FF, es a lagy sortores, ami utan van folytatosor (es nem ==\n).
+# A minta = jellel kezdodik, igy a kereses gyors; a legtobb reszben egy talalat sincs, es ott ennyi a teljes koltseg.
+QP_SCAN_RE=re.compile(rb'=(?:3D|[89A-F][0-9A-F]|(?<!==)\r?\n(?=[^\r\n]))')
+QP_3D_RE=re.compile(rb'=3D')
+QP_HI_RE=re.compile(rb'=[89A-F][0-9A-F]')
+QP_RUN_RE=re.compile(rb'=[89A-F][0-9A-F](?:=[89A-F][0-9A-F])+')          # egymast koveto 8 bites kodok
+QP_HIW_RE=re.compile(rb'[A-Za-z]=[C-F][0-9A-F][a-z]')                     # ekezetes betu szo belsejeben
+QP_URLPRE_RE=re.compile(rb'(?:[?&]|&amp;)[\w.%\[\]-]{1,64}\Z')            # URL-parameter neve kozvetlenul a jel elott: nyers URL, nem QP
+QP_BAD_RE=re.compile(rb'=(?:(?![0-9A-F]{2}|\r?\n)|0[0-8BCEF]|1[0-9A-F]|7F)')  # ervenytelen = jel (kisbetus hexa is), vagy vezerlokarakter kodja
+QP_SEL_RE=re.compile(rb'((?:[?&]|&amp;)[\w.%\[\]-]+)?=(?:([0-9A-F]{2})|(\r?\n))')
+
+def qp_count(data,rex,off=0,stop=0):  # a talalatok szama azok nelkul, amik URL-parameter erteke elott allnak (stop: ennyinel megall)
+    n=0
+    for m in rex.finditer(data):
+        p=m.start()+off  # az = jel helye
+        if not QP_URLPRE_RE.search(data,max(0,p-69),p):
+            n+=1
+            if n==stop: break
+    return n
+
+def qp_detect(data,ctyp='text/plain'):
+    if b'=' not in data or ctyp in ('text/calendar','application/ics'): return False
+    toks=QP_SCAN_RE.findall(data)
+    if len(toks)<2: return False
+    n3=toks.count(b'=3D')
+    nsoft=toks.count(b'=\n')+toks.count(b'=\r\n')
+    nhi=len(toks)-n3-nsoft
+    sure=n3>=3 and qp_count(data,QP_3D_RE,0,3)>=3
+    if not sure and nhi>=6:
+        n=0
+        for m in QP_RUN_RE.finditer(data):
+            try: bytes.fromhex(m[0].replace(b'=',b'').decode('ascii')).decode('utf-8'); n+=1
+            except UnicodeDecodeError: pass
+        sure=n>=3
+    strong=sure
+    if not strong and nhi>=3:
+        n=qp_count(data,QP_HIW_RE,1)
+        strong=n>=3 and n*50>=data.count(b'=')
+    if strong and not RAW_MAIL_RE.search(data): return True
+    if not sure and nsoft<2 and (nhi<3 or qp_count(data,QP_HI_RE,0,3)<3): return False
+    return data.isascii() and not QP_BAD_RE.search(data)
+
+# A kevert reszek nyers darabjaihoz nem nyul, csak azt a kodot oldja fel, ami QP-kodolotol szarmazhat (ezert nem a2b_qp):
+#  - a vezerlokarakterre dekodolodo kod marad (width=100), es ami betu / szam lenne (height=30)
+#  - URL-parameter ertekenek eleje marad (?id=95...), kiveve a =3D-t: kodolt szovegben a parameter = jele maga =3D
+#  - a kisbetus hexa (width=device-width) es az ervenytelen = jel (="...") marad
+#  - a sorvegi = lagy sortores, kiveve ==\n. Az attr=\n" NEM kivetel: idezojeles ertek vegen a valodi lagy sortores is ilyen
+#    (class=3D"valami=\n"), 134 valodi reszben fordult elo.
+# Igy a dekodolas vezerlokaraktert sosem hoz be.
+def qp_decode(data):
+    def f(m):
+        pre,h=m[1],m[2]
+        if h is not None:
+            v=int(h,16)
+            if v<32 and v not in (9,10,13) or v==127: return m[0]
+            if 48<=v<=57 or 65<=v<=90 or 97<=v<=122: return m[0]
+            if pre is not None and v!=0x3D: return m[0]
+            return (pre or b'')+bytes((v,))
+        s=m.start(3)-1  # a lagy sortores = jele
+        if s>0 and data[s-1]==61: return m[0]
+        return pre or b''
+    return QP_SEL_RE.sub(f,data)
+
+def undo_transfer(data,ctyp='text/plain'):
     for _ in range(3):  # tobbszorosen is lehet kodolva
         if B64_START_RE.match(data):
             lines=B64_BREAK_RE.sub(b'',data).split()
@@ -1406,11 +1480,9 @@ def undo_transfer(data):
                 try: d.decode('utf-8')
                 except UnicodeDecodeError:  # 8 bites kodlap: legalabb 3/4 resze ascii legyen
                     if len(re.findall(rb'[ -~\s]',d))*4<len(d)*3: break
-        elif b'=3D' in data and (b'=\n' in data or b'=\r\n' in data) and data.count(b'=3D')>=3 and not RAW_MAIL_RE.search(data):
-            soft=len(QP_SOFT_RE.findall(data))
-            if soft<2 or data.count(b'=')>2*(soft+len(QP_HEX_RE.findall(data))): break  # az = jelek tobbsege QP legyen
-            d=a2b_qp(data)
-            if NOT_TEXT_RE.search(d): break
+        elif qp_detect(data,ctyp):
+            d=qp_decode(data)
+            if d==data: break  # nem volt mit feloldani
         else: break
         data=d
     return data
@@ -1456,11 +1528,14 @@ def text_payload(eml):
     fix_type(eml)
     if data and eml["ctyp"].startswith("text/"):
         if eml["encoding"]=="quoted-printable": data=eml["payload"]=QP_WIDE_RE.sub(lambda m: chr(int("%x"%m[0][0]+chr(m[0][1]),16)).encode("utf-8"),data)
-        d=undo_transfer(data)
+        d=undo_transfer(data,eml["ctyp"])
         if d is not data:
+            # binaris, ha a feloldas (base64) hozott be vezerlokaraktert. Ami mar a nyers szovegben is ott volt, az nem szamit:
+            # a QP-feloldas ilyet nem hoz be, es egy elszort vezerlokarakter miatt a resz nem veszhet el
+            binary=NOT_TEXT_RE.search(d) and not NOT_TEXT_RE.search(data)
             data=eml["payload"]=d
             fix_type(eml)
-            if eml["ctyp"].startswith("text/") and NOT_TEXT_RE.search(d): return None
+            if binary and eml["ctyp"].startswith("text/"): return None
     return data
 
 # a MIME-fa legnagyobb melysege: az ennel melyebben levo multipart / message reszeket nem bontjuk tovabb (sima

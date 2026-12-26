@@ -62,7 +62,8 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `CT_LINE_RE` | `re.Pattern` | `Content-Type:` kezdetű sor bárhol: a kettévágott fejléchez és a hiányzó `Content-Type`-hoz; lásd `parse_eml()`. |
 | `NOT_B64_TEXT_RE` | `re.Pattern` | Base64-ben nem előforduló karakter: a tévesen base64-nek jelölt szöveges részekhez; lásd `parse_eml()`. |
 | `B64_CHAR_RE`, `NOT_B64_CHAR_RE` | `re.Pattern` | Egy base64 karakter, illetve minden más: a hibás lezárású base64 dekódolásához; lásd `decode_body()`. |
-| `B64_START_RE`, `B64_BREAK_RE`, `NOT_B64_RE`, `NOT_HEX_RE`, `NOT_TEXT_RE`, `QP_HEX_RE`, `QP_SOFT_RE`, `RAW_MAIL_RE` | `re.Pattern` | A jelöletlen base64 / QP felismerése az `undo_transfer()`-ben. |
+| `B64_START_RE`, `B64_BREAK_RE`, `NOT_B64_RE`, `NOT_HEX_RE`, `NOT_TEXT_RE`, `RAW_MAIL_RE` | `re.Pattern` | A jelöletlen base64 felismerése az `undo_transfer()`-ben; a `RAW_MAIL_RE` a beágyazott nyers levelet jelzi a QP-felismerésnek. |
+| `QP_SCAN_RE`, `QP_3D_RE`, `QP_HI_RE`, `QP_RUN_RE`, `QP_HIW_RE`, `QP_URLPRE_RE`, `QP_BAD_RE`, `QP_SEL_RE` | `re.Pattern` | A be nem jelentett QP felismerése (`qp_detect()`) és szelektív feloldása (`qp_decode()`). A `QP_SCAN_RE` egy menetben megszámolja a jelnek számító kódokat; a legtöbb részben nincs találat, és ott ennyi a teljes költség. |
 | `PDF_RE`, `RTF_RE`, `PDF_B64_RE`, `RTF_B64_RE` | `re.Pattern` | A PDF (`%PDF-1`) és az RTF (`{\rtf`) kezdete, nyersen és base64-ben; lásd `fix_type()`. |
 | `QP_WIDE_RE` | `re.Pattern` | A hibás, 3 jegyű QP kód (`=151` → `ő`) nyoma a dekódolt szövegben: 0x10–0x17 vezérlőkód + hexa számjegy; lásd `text_payload()`. |
 | `MIXED_MIN` | `int` | Ennyi karaktertől (500) válthatja le egy `multipart/mixed` későbbi sima szöveges tagja (vagy bárhol egy naptárrész) az eddigi szöveget; lásd `eml2str()`. |
@@ -281,11 +282,12 @@ Minden más típust békén hagy (pl. a csatolt forráskód az marad, aminek jel
 Az `eml2str()` minden részre meghívja. `decode='lazy'` esetén sem dekódol: base64-nél a PDF / RTF kezdetének base64 alakját keresi.
 
 ### `text_payload(eml)`
-Mint a `get_payload()`, de a `text/*` részeknél a jelöletlen vagy hibásan jelölt base64 / QP kódolást is feloldja (`undo_transfer()`).
+Mint a `get_payload()`, de a `text/*` részeknél a jelöletlen vagy hibásan jelölt base64 / QP kódolást is feloldja (`undo_transfer()`, a rész típusát is átadva).
 
 - `eml`: `dict` (egy `parse_eml()` rész)
 - **Visszatérés:** `bytes | None` – `None` akkor is, ha a szövegnek jelölt rész jelöletlen base64-ként kódolt bináris adat (pl. kép); a dekódolt
-  adat ilyenkor is a `"payload"`-ba kerül, a típus nem változik.
+  adat ilyenkor is a `"payload"`-ba kerül, a típus nem változik. Binárisnak az számít, amibe a feloldás hozott vezérlőkaraktert: ami már a nyers
+  szövegben is ott volt, az nem (a QP-feloldás ilyet nem hoz be, és egy elszórt vezérlőkarakter miatt a rész nem veszhet el).
 
 A típust is javítja (`fix_type()`), a feloldott kódolás után is. A PDF-et az `eml2str()` nem teszi a szövegbe, de a dekódolt `"payload"` később egy
 PDF-feldolgozónak átadható.
@@ -375,7 +377,7 @@ Content-Transfer-Encoding dekódolás.
 | Paraméter | Típus | Leírás |
 |---|---|---|
 | `data` | `bytes` | Kódolt törzs. |
-| `encoding` | `str` | `base64`, `quoted-printable` (vagy a hibás `utf8`/`utf-8`, amit QP-ként kezel), `7bit`/`8bit`/`binary`. |
+| `encoding` | `str` | `base64`, `quoted-printable`, `7bit`/`8bit`/`binary`. Minden más (a hibás `utf-8` / `utf8` is) változatlanul marad; ha ilyen rész mégis QP, azt a `text_payload()` a tartalomból ismeri fel. |
 | `errors` | `list \| None` | Ha meg van adva, a base64 hibák ebbe a listába kerülnek, lásd `_mime_errors`. |
 | `binary` | `bool` | Csak QP-nél számít: ha `True` (alapértelmezés), dekódolás előtt minden sorvéget egységesen CRLF-re alakít (a csupasz LF-et is), így a dekódolt adatban is CRLF sorvégek lesznek. `False` esetén a sorvégek változatlanok. |
 
@@ -387,23 +389,54 @@ A base64-et a `decode_b64(data, errors=None)` dekódolja. Az idegen karaktereket
   emiatt csak az első olvasható biztosan.
 - **A végén egyetlen fölös karakter marad:** az nem ad ki bájtot, kimarad. Korábban ilyenkor a teljes adat dekódolatlanul maradt.
 
-### `undo_transfer(data)`
+### `undo_transfer(data, ctyp='text/plain')`
 Hiányzó, hibás vagy többszörös Content-Transfer-Encoding: magából a szövegből ismeri fel a base64 / QP kódolást, és feloldja
 (legfeljebb 3 egymásba ágyazott szintig).
 
 - `data`: `bytes` – a (`decode_body()` által már dekódolt) szöveges törzs
-- **Visszatérés:** `bytes` – a dekódolt szöveg, vagy változatlanul a `data`, ha nem biztosan kódolt
+- `ctyp`: `str` – a rész típusa; naptárrészben (`text/calendar`, `application/ics`) QP-t nem keres
+- **Visszatérés:** `bytes` – a dekódolt szöveg, vagy változatlanul (ugyanaz az objektum) a `data`, ha nem biztosan kódolt
 
-Csak akkor dekódol, ha a **teljes** szöveg kódolt; a szövegbe másolt tanúsítvány, kulcs, URL vagy elszórt `=nn` érintetlen marad:
+A base64-et csak akkor oldja fel, ha a **teljes** szöveg kódolt; a szövegbe másolt tanúsítvány, kulcs érintetlen marad:
 - **base64:** a szerkezet dönt: az első szó legalább 24 karakter, az egész csak base64 karakterekből és whitespace-ből áll. Ha több sorból
   áll, és a sorok (az utolsó kivételével) egyforma, legalább 40 karakter hosszúak, mindig dekódolja; az eredmény bináris is lehet. Egyetlen sornál,
   egyenetlen vagy rövid soroknál és csak hexa számjegyeknél (kód, hash, kulcs is lehet) csak akkor, ha szöveg jön ki belőle: érvényes UTF-8,
   vagy legalább 3/4 része ASCII. A PDF mindig dekódolódik. A régi sendmail `!` + sorvég + szóköz sortördelését kiveszi.
 - **Szöveg vagy bináris:** a dekódolt szövegben a 32 alatti kódok közül csak TAB, LF és CR lehet (a végéről a NUL bájtok lekerülnek), különben
   bináris. Ez csak az itt felismert kódolás eredményére vonatkozik: a rendesen jelölt szövegekben előfordul elszórt vezérlőkarakter.
-- **QP:** legalább 3 `=3D` és 2 `=` végű sor van benne, az `=` jelek legalább fele QP-kód vagy lágy sortörés, és az eredményben nincs
-  vezérlőkarakter. Ha a szövegben nyers levélfejléc van (`=?utf-8?Q?…`, `Received:`, `Return-Path:` sor, pl. visszapattanó levélben),
-  nem nyúl hozzá, mert annak csak egy része QP.
+- **QP:** a `qp_detect()` dönt, a `qp_decode()` oldja fel; itt a szöveg kevert is lehet (QP-kódolt törzs nyers HTML keretben).
+
+### `qp_detect(data, ctyp='text/plain')`
+Be nem jelentett (vagy duplán alkalmazott) quoted-printable felismerése a tartalomból.
+
+- **Visszatérés:** `bool`
+
+Abból indul ki, amit egy QP-kódoló garantál: a kimenet 7 bites; az `=` jel csak `=XX` (nagybetűs hexa) vagy sorvégi lágy sortörés; a szöveg
+saját `=` jeléből `=3D` lesz; betűt és számot nem kódol; vezérlőkaraktert (TAB, CR, LF kivételével) nem ír. A valódi levelekben a be nem
+jelentett QP többnyire kevert (QP-kódolt törzs nyers `="` attribútumok, nyers URL-ek, 8 bites bájtok között), ezért két út van:
+- **Erős jel**, ami véletlenül nem áll elő: legalább 3 `=3D`, vagy legalább 3 érvényes több bájtos UTF-8 kódsor (`=C3=A9`), vagy legalább
+  3 szóbelseji ékezetes kód (`cser=E9p`), ha az `=` jelek legalább 2%-a ilyen. Ekkor kevert tartalom is QP, kivéve ha a szövegben nyers
+  levélfejléc van (`=?utf-8?Q?…`, `Received:`, `Return-Path:` sor, pl. visszapattanó levélben). URL-paraméter értéke előtt egyik sem
+  számít: a nyers `&midSig=3Dab…` értéke is kezdődhet így.
+- **Gyenge jel:** legalább 2 lágy sortörés, ami után van folytatósor, vagy legalább 3 `=80`…`=FF` kód, ami nem URL-paraméter értéke.
+  Ekkor csak a szabályos rész QP: 7 bites, minden `=` jel érvényes, és egyik kód sem vezérlőkarakter.
+
+A naptárrész kimarad: ott a QP a tulajdonságok saját kódolása, és tele van `PARTSTAT=ACCEPTED` alakú véletlen egyezéssel. A döntések a
+`QP_samples.mbox` részein ellenőrizhetők újra (`tests/qp_detect.py`, néhány másodperc); ott van a detektor könnyebben olvasható
+referencia-változata is, a kettőnek egyeznie kell.
+
+A `qp_count(data, rex, off=0, stop=0)` segédfüggvény egy minta találatait számolja azok nélkül, amik URL-paraméter értéke előtt állnak
+(`QP_URLPRE_RE`, legfeljebb 64 karakteres paraméternév).
+
+### `qp_decode(data)`
+Szelektív QP-feloldás: csak azt a kódot oldja fel, ami QP-kódolótól származhat, így a kevert részek nyers darabjaihoz nem nyúl
+(ezért nem `a2b_qp`).
+
+- **Visszatérés:** `bytes`
+
+Érintetlen marad: a vezérlőkarakterre dekódolódó kód (`width=100`), ami betű vagy szám lenne (`height=30`), az URL-paraméter értékének
+eleje (`?id=95…`, kivéve a `=3D`-t), a kisbetűs hexa (`width=device-width`) és az érvénytelen `=` jel (`="…"`). A sorvégi `=` lágy
+sortörés, kivéve a `==` után. Vezérlőkaraktert így sosem hoz be.
 
 ### `html2text(data, debug=False, colors=None)`
 Saját, gyors, toleráns HTML → szöveg konverter (bájt szinten dolgozik, a karakterkódolás ekkor még nincs feloldva).
