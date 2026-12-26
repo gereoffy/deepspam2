@@ -393,7 +393,12 @@ def ascii_compatible(cs):
 # nelkul fut: a leveleink magyar / angol nyelvuek, es a magyar leveleket gyakran latin1/cp1252 kodlappal vagy latin1-es
 # betukeszlettel irt, utf-8-kent kuldott szoveggel kuldik, bennuk az õ/û az ő/ű helyett all. (A ritka portugal / francia / eszt
 # levelek valodi õ/û-je igy ő/ű lesz; nyelvdetektalassal probalkozni nem erdemes.)
-_FIX_TABLE=dict(invalid_charrefs)  # str.translate tabla: kodpont -> csere ('' = torles)
+_FIX_TABLE=dict(invalid_charrefs)  # a fix_chars() tablaja: kodpont -> csere ('' = torles)
+# A fix_chars() ezzel a kettovel cserel: a tabla osszes kulcsa egy karakterosztalyban + karakter -> csere szotar. Mindketto
+# importkor epul a tablabol, igy uj / torolt sor utan mashoz nem kell nyulni. (A kimenet ugyanaz, mint a
+# str.translate(_FIX_TABLE)-e, de az a szotaras tablaval PyPy-on nagyon lassu: valodi leveleken a teljes futas 30-42%-a volt.)
+_FIX_MAP={chr(k):v for k,v in _FIX_TABLE.items()}
+_FIX_RE=re.compile('['+''.join(re.escape(chr(k)) for k in sorted(_FIX_TABLE))+']')
 
 _ACCENT_LETTERS="áéíóöőúüűÁÉÍÓÖŐÚÜŰäÄß"  # a magyar es a hianyzo nemet ekezetes betuk: ebbol epul az is_utf8_mixed() regexe (_ACCENT_U8) es a fix_mojibake() tablaja (_MOJI)
 
@@ -408,9 +413,9 @@ _ACCENT_LETTERS="áéíóöőúüűÁÉÍÓÖŐÚÜŰäÄß"  # a magyar es a hi
 # korre: Ã¯Â¿Â½ -> U+FFFD) csak egesz kodlapos alakokkal (latin1, cp1252, cp1250, mixed), kulonben robbanna a tabla.
 # irasjelek es jelek: a Latin-1 A1-BF blokk (¡ ¢ £ § ° ± « » ¿ © · ® ...: Â¢, Â£, Â«), a cp1252 irasjelei ’ ‘ ‚ – — „ “ ” ‹ › … • ‡ ‰
 # € ™ ˆ ˜ ƒ (â€™, â€ž, â„¢, â‚¬...; a † nincs koztuk: az alakja "â€" + nbsp/szokoz, ami csonka mojibake utan is all), a ❤ (âť¤),
-# a U+FFFD csere-karakter, a VS15/VS16 emoji-szelektorok (ï¸Ź; a translate utana eldobja oket),
+# a U+FFFD csere-karakter, a VS15/VS16 emoji-szelektorok (ï¸Ź; a fix_chars() tablaja utana eldobja oket),
 # a nbsp (Â + nbsp / Ã‚Â + nbsp szemet) es a tipografiai szokozok U+2000-200A, U+202F (â€‰, â€Š...; a nbsp-t es a keskeny
-# szokozoket a translate utana sima szokozre csereli, a shy-t eldobja)
+# szokozoket a fix_chars() tablaja utana sima szokozre csereli, a shy-t eldobja)
 _MOJI_EXTRA=("".join(chr(c) for c in range(0xa1,0xc0))+"\u2018\u2019\u201a\u2013\u2014\u201e\u201c\u201d\u2039\u203a\u2026\u2022\u2021\u2030"
             "\u20ac\u2122\u02c6\u02dc\u0192\u2764\ufffd\ufe0e\ufe0f\u00a0\u202f"+"".join(chr(c) for c in range(0x2000,0x200b)))
 _MOJI={}
@@ -447,14 +452,14 @@ _MOJI_RE=re.compile("|".join(re.escape(k) for k in sorted(_MOJI,key=lambda k:(-l
 _MOJI_LEADS={k[0] for k in _MOJI}  # az alakok elso karakterei a gyorsuthoz
 
 def fix_mojibake(s):
-    # a _MOJI parok csereje (egy menet; a str.translate elott kell, amig a C1 karakterek meg megvannak)
+    # a _MOJI parok csereje (egy menet; a fix_chars() tablas csereje elott kell, amig a C1 karakterek meg megvannak)
     if not any(c in s for c in _MOJI_LEADS): return s # gyorsut: egyik par elso karaktere sincs a szovegben
     return _MOJI_RE.sub(lambda m: _MOJI[m.group()], s)
 
 def fix_chars(s):
     # az invalid_charrefs csere a dekodolt szovegen (C1 -> cp1252 irasjelek, Õ Û õ û -> Ő Ű ő ű, nbsp, shy...)
-    # (str.translate: ugyanaz, mint a ''.join([invalid_charrefs.get(ord(c),c) for c in s]), de C-ben fut)
-    return fix_mojibake(s).translate(_FIX_TABLE)
+    # (ugyanaz, mint a ''.join([invalid_charrefs.get(ord(c),c) for c in s]), csak gyorsabb; lasd a _FIX_RE-nel)
+    return _FIX_RE.sub(lambda m: _FIX_MAP[m.group()], fix_mojibake(s))
 
 # a utf-32-le elobb kell, mint a vele azonosan kezdodo utf-16-le
 BOMS=((codecs.BOM_UTF8,"utf-8"),(codecs.BOM_UTF32_LE,"utf-32-le"),(codecs.BOM_UTF32_BE,"utf-32-be"),
