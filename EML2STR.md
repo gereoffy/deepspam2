@@ -66,6 +66,7 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `QP_SCAN_RE`, `QP_3D_RE`, `QP_HI_RE`, `QP_RUN_RE`, `QP_HIW_RE`, `QP_URLPRE_RE`, `QP_BAD_RE`, `QP_SEL_RE` | `re.Pattern` | A be nem jelentett QP felismerése (`qp_detect()`) és szelektív feloldása (`qp_decode()`). A `QP_SCAN_RE` egy menetben megszámolja a jelnek számító kódokat; a legtöbb részben nincs találat, és ott ennyi a teljes költség. |
 | `PDF_RE`, `RTF_RE`, `PDF_B64_RE`, `RTF_B64_RE` | `re.Pattern` | A PDF (`%PDF-1`) és az RTF (`{\rtf`) kezdete, nyersen és base64-ben; lásd `fix_type()`. |
 | `QP_WIDE_RE` | `re.Pattern` | A hibás, 3 jegyű QP kód (`=151` → `ő`) nyoma a dekódolt szövegben: 0x10–0x17 vezérlőkód + hexa számjegy; lásd `text_payload()`. |
+| `QP_ERR_RE`, `QP_CTL_RE` | `re.Pattern` | A QP-nek jelölt rész érvénytelen `=` jele, illetve vezérlőkarakter kódja, a hibapontokhoz; lásd `qp_errors()`. |
 | `MIXED_MIN` | `int` | Ennyi karaktertől (500) válthatja le egy `multipart/mixed` későbbi sima szöveges tagja (vagy bárhol egy naptárrész) az eddigi szöveget; lásd `eml2str()`. |
 | `ICS_PROP_RE` | `re.Pattern` | Egy iCalendar mező: név, paraméterek (idézőjelben kettőspont is lehet), érték; lásd `parse_ics()`. |
 | `MAX_MIME_DEPTH` | `int` | A MIME-fa legnagyobb mélysége (10): ennél mélyebben a `parse_eml()` a multipart / message részeket nem bontja tovább. |
@@ -254,16 +255,30 @@ egy sok részes, de javítható levél ne gyűjtsön össze sok pontot.
 | 2 | `plain text marked as base64` | `base64`-nek jelölt, de sima szöveg |
 | 2 | `unknown transfer-encoding: …` | nem szabványos kódolásnév (`CTE_OK`), pl. `base-64` |
 | 2 | `content-transfer-encoding redefined` | kétszer szerepel egy részben |
+| 2 | `quoted-printable: invalid code` | QP-nek jelölt, de az `=` után nem nagybetűs hexa kód vagy sorvég áll (pl. nyers HTML), vagy szövegben vezérlőkarakter kódja van (pl. a 3 jegyű `=151`) |
 | 1 | `content-type redefined`, `content-disposition redefined` | kétszer szerepel egy részben |
 | 1 | `header line too long` | 8192 bájtnál hosszabb fejléc (a sok címzettes `To:` és `Cc:` kivételével) |
 | 1 | `MIME part without header` | az alrész rögtön szöveggel kezdődik |
 | 1 | `no closing boundary` | hiányzik a záró boundary |
 | 1 | `header is split by an empty line` | üres sorral kettévágott fejléc |
 | 1 | `no empty line after the part header` | nincs üres sor az alrész fejléce után |
+| 1 | `quoted-printable: 8 bit character` | QP-nek jelölt, de nyers 8 bites bájt is van benne |
+| 1 | `quoted-printable text without declaration` | QP-kódolt szöveg jelölés nélkül (`qp_detect()`); névvel ellátott vagy csatolt résznél nem számít |
 
-- A két `base64:` hiba csak a dekódoláskor derül ki, ezért `decode='lazy'` esetén nem kerül a listába.
+- A két `base64:` és a három `quoted-printable` hiba csak a dekódoláskor derül ki, ezért `decode='lazy'` esetén nem kerül a listába.
+- A QP-nek jelölt rész hibáit idézett szöveg nem válthatja ki, mert a kódoló az idézett `=` jelet is kódolja. A jelöletlen QP-t egy tört levelet idéző
+  válasz is kiválthatja, ezért csak 1 pont. Nem hiba a duplán kódolt QP (ez is lehet idézet) és a 76 karakternél hosszabb QP-sor (a dekódolást nem befolyásolja).
 - A szövegben idézett, továbbküldött vagy tört fejlécsorok nem adnak pontot, mert a szöveges részek tartalmát a `parse_eml()` nem értelmezi. Kivétel,
   ha magának a levélnek nincs `Content-Type` fejléce, és a szövege fejlécsorokkal kezdődik (1 pont), vagy boundary-kkel tagolt (3 pont).
+
+### `qp_errors(body, encoding, eml, errors)`
+A quoted-printable hibáit teszi az `errors` listába (lásd a táblázatot). A `parse_eml()` hívja minden dekódolt részre `decode=True` esetén.
+
+- `body`: `bytes` – a rész törzse dekódolás előtt
+- `encoding`: `str` – a megadott kódolás
+- `eml`: `dict` – a rész (`ctyp`, `disp`, `name`)
+- `errors`: `list` – a közös hibalista
+- **Visszatérés:** nincs.
 
 ### `get_payload(eml)`
 A `parse_eml(decode='lazy')` által adott rész transfer-decoded törzse.

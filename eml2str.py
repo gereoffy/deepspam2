@@ -1557,6 +1557,18 @@ NOT_B64_TEXT_RE=re.compile(rb'[^A-Za-z0-9+/=!\s]')  # base64-ben (a regi sendmai
 
 CTE_OK=(b'',b'7bit',b'8bit',b'binary',b'base64',b'quoted-printable')
 
+# a QP hibai: jelolt resznel az ervenytelen kod es a nyers 8 bites bajt, jeloletlen szovegnel maga a QP. Vezerlokarakter kodja csak
+# szovegben hiba (=151 a U+0151 helyett is ilyen), binaris adatban nem.
+QP_ERR_RE=re.compile(rb'=(?![0-9A-F]{2}|[ \t]*\r?\n|\s*\Z)')
+QP_CTL_RE=re.compile(rb'=(?:0[0-8BCEF]|1[0-9A-F]|7F)')
+def qp_errors(body,encoding,eml,errors):
+    text=eml["ctyp"].startswith('text/')
+    if encoding=='quoted-printable':
+        if QP_ERR_RE.search(body) or (text and QP_CTL_RE.search(body)): mime_error(errors,2,"quoted-printable: invalid code")
+        if not body.isascii(): mime_error(errors,1,"quoted-printable: 8 bit character")
+    elif text and encoding!='base64' and eml["disp"]!='attachment' and eml["name"] is None and qp_detect(body,eml["ctyp"]):
+        mime_error(errors,1,"quoted-printable text without declaration")
+
 def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1,errors=None):
     if errors is None: errors=[]  # (pontszam, indoklas) parok, az egesz levelre kozos
     if pend<0: pend=len(data)
@@ -1724,7 +1736,9 @@ def parse_eml(data,debug=False,decode=False,level=0,p=0,pend=-1,errors=None):
         eml["_body"]=(data,hsize,pend)  # csak a get_payload() dekodolja (a csatolmanyokat igy nem kell)
     elif decode:
         # data, decode?
-        eml["payload"]=decode_body(data[hsize:pend], cenc, errors=errors)
+        body=data[hsize:pend]
+        eml["payload"]=decode_body(body, cenc, errors=errors)
+        qp_errors(body,cenc,eml,errors)
 #        if not ctyp and len(eml["payload"].strip())<3: eml["payload"]=data[p:pend] # no headers, no body...
 
     return eml
