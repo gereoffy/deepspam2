@@ -654,12 +654,16 @@ def parse_htmlhead(data,charset=None):
   return charset  # nincs, vagy ures / sablonos (charset="{{cs}}"): marad a MIME charset
 
 
+TAG_NAME_LEAD=bytes(range(33))+b'/'            # a tag neve elott atugrott karakterek (whitespace, a zaro tag '/' jele)
+TAG_NAME_REST_RE=re.compile(rb'[^\x00-\x20/]*')  # a nev tovabbi resze: a HTML5 tokenizer szerint whitespace-ig, '/'-ig vagy a tag vegeig tart
+
 # a tag-bol kiparsoljuk a tag nevet, es hogy milyen:  -1=endtag 0=selfclosing 1=nyito
 def tag_type(tag):
     if tag[:1]==b'!': return 0,'!' # special
     if tag[:1]==b'?': return 0,'?' # special
     name=''
     closing=False
+    odd=False
     for c in tag:
         if c==47:  # /
             if name: break # <br/>
@@ -668,8 +672,15 @@ def tag_type(tag):
         if c<=32:  # whitespace
             if not name: continue # a tag neve elotti whitespace
             break # done
-        if c<97 or c>122: break  # csak betuk: a szamjegyek szandekosan kimaradnak (h1..h6 -> 'h', igy egyben ellenorizheto)
+        if c<97 or c>122: odd=True; break  # csak betuk: a szamjegyek szandekosan kimaradnak (h1..h6 -> 'h', igy egyben ellenorizheto)
         name+=chr(c)
+    if odd and name:
+        # a betuk utan nem er veget a nev: <style="x">, <br<br>, <p-p>, <o:p>, <u1:p>, <h7>. A bongeszonek ez nem a betukbol allo tag, hanem
+        # egy masik, ismeretlen (soron beluli) elem, ezert a teljes nevet adjuk vissza: kulonben a <style="..."> a (nem letezo) </style>-ig
+        # elnyelne a level lathato szoveget, a <br<br> pedig sort torne. Kivetel: h1..h6 -> 'h'.
+        rest=tag.lstrip(TAG_NAME_LEAD)[len(name):]
+        if not (name=='h' and rest[:1] in b'123456' and rest[1:2] in (b'',b' ',b'/',b'\t',b'\n',b'\r',b'\x0c')):
+            name+=TAG_NAME_REST_RE.match(rest).group().decode('latin1')
 #    print(name)
     if name in ['br','area','base','meta','col','embed','hr','img','input','link','param','source','track','wbr']: return 0,name # self-closing tags
     if closing: return -1,name
@@ -720,6 +731,16 @@ def _nl_count(m):
 INLINE_TAGS={'wbr','span','a','b','i','u','em','strong','abbr','font','s','strike','small','big','tt','sub','sup','code','kbd',
     'samp','var','cite','q','dfn','mark','ins','del','bdi','bdo','time','data','label','nobr','acronym','blink','img','!','?',
     'style','script','title','meta','link','base'}  # ezek sosem jelennek meg: vi<style>...</style>agra = viagra
+# Az ismert HTML elemek, a tag_type() szerinti nevvel (h = h1..h6). Ami nincs koztuk (<x>, <o:p>, <st1:city>, <u1:p>, sajat elemek, a hibas
+# nevu <style="..."> / <br<br>, a </ + nem betu bogus komment), az a bongeszonek ismeretlen, soron beluli elem: nem tor sort es szokozt
+# sem tesz. Spamben ezzel tordelik a szavakat (vi<x></x>agra), amit az olvaso egybeirva lat.
+HTML_TAGS=set('''a abbr acronym address annotation applet area article aside audio b base basefont bdi bdo bgsound big blink blockquote body br
+    button canvas caption center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em embed fieldset figcaption
+    figure font footer form frame frameset h head header hgroup hr html i iframe img input ins kbd label legend li link listing main map mark
+    marquee math menu meta meter nav nobr noframes noscript object ol optgroup option output p param picture plaintext pre progress q rp rt
+    ruby s samp script section select slot small source span strike strong style sub summary sup svg table tbody td template textarea tfoot
+    th thead time title tr track tt u ul var video wbr xmp'''.split())
+SPACE_TAGS=HTML_TAGS-INLINE_TAGS  # az ismert, nem soron beluli tagek: ha nem sortorest adnak (td/th, form-vezerlok, rt/rp...), szokoz kerul a helyukre
 
 OPACITY_RE=re.compile(rb'opacity:([0-9]*\.?[0-9]+)(%?)')
 
@@ -939,9 +960,9 @@ def html2text(data,debug=False,colors=None):
         if in_p and tt>=0 and ttag in P_CLOSERS: text+=[b'<P>']; in_p=False  # a nyito blokk-tag implicit lezarja a <p>-t
         else: text+=[b'<B>']  # blokkhatar: sortores
     else:
-        # inline (phrasing) elemek es a kommentek nem torik meg a szot: vi<!-- x -->agra = viagra, acco<wbr>unt, acco<img src=1px>unt,
-        # x<sup>2</sup>; minden mas tag (blokkok, listaelemek, cellak, form-vezerlok, ruby rt/rp...) szokozt tesz
-        if not ttag in INLINE_TAGS: text+=[b' ']
+        # inline (phrasing) elemek, a kommentek es az ismeretlen tagek nem torik meg a szot: vi<!-- x -->agra = viagra, acco<wbr>unt,
+        # acco<img src=1px>unt, x<sup>2</sup>, vi<x></x>agra, Buda<o:p></o:p>pest; a tobbi ismert tag (cellak, form-vezerlok, ruby rt/rp...) szokozt tesz
+        if ttag in SPACE_TAGS: text+=[b' ']
 
     if hidden:
             if b'signedadaptivecard' in tag: continue # ms teams hidden base64 data!!!

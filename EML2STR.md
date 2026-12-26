@@ -38,6 +38,7 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `_ACCENT_U8` | `re.Pattern` | A `_ACCENT_LETTERS` UTF-8 bájtpárjai (kezdőbájtonként csoportosítva) az `is_utf8_mixed()`-hez. |
 | `rtf_token_re`, `rtf_skip_groups`, `rtf_transparent_groups`, `rtf_fcharset_cp`, `rtf_font_re`, `rtf_special_words`, `rtf_special_syms` | | Az `rtf_fallback_text()` tokenizáló regexe, a kihagyandó (nem szöveg) csoportok, a szöveget tartalmazó `\*`-os csoportok (`shpinst`, `do`: szövegdobozok), a `\fcharsetN` → kódlap tábla, a fonttábla `\fN` bejegyzéseit kereső regex (`rtf_font_codepages()`), és a nevesített írásjelek / szimbólumok leképezése. |
 | `INLINE_TAGS` | `set[str]` | A `html2text()` soron belüli tagjei, amik nem törik meg a szót (nem kerül szóköz a helyükre); lásd ott. |
+| `HTML_TAGS`, `SPACE_TAGS` | `set[str]` | Az ismert HTML elemek a `tag_type()` szerinti névvel, és közülük a nem soron belüliek (`HTML_TAGS - INLINE_TAGS`): ezek helyére kerül szóköz, ha nem sortörést adnak. Ami nincs a `HTML_TAGS`-ben, az ismeretlen, soron belüli elem; lásd a `html2text()`-nél. |
 | `PRE_TAGS` | `set[str]` | A `html2text()` whitespace-megőrző elemei (`pre`, `textarea`, `listing`, `xmp`): bennük a sorvég sortörés; lásd ott. |
 | `BLOCK_TAGS`, `P_CLOSERS` | `set[str]` | A `html2text()` blokk-elemei (nyitó és záró tagjuk sortörés) és közülük azok, amelyek nyitó tagja implicit lezárja a `<p>`-t; lásd ott. |
 | `HIDE_ENDERS` | `dict[str, set[str]]` | A `html2text()` rejtett elemeihez: elem → azok a nyitó tagek, amelyek implicit lezárják (`p`, `td`, `th`, `tr`, `li`; a záró tagjuk elhagyható); lásd ott. |
@@ -474,7 +475,12 @@ Jellemzők:
   `abbr`, `font`, `s`, `strike`, `small`, `big`, `tt`, `sub`, `sup`, `code`, `kbd`, `samp`, `var`, `cite`, `q`, `dfn`, `mark`, `ins`,
   `del`, `bdi`, `bdo`, `time`, `data`, `label`, `nobr`, `acronym`, `blink`, a nulla szélességű `wbr` és az `img`) és a kommentek
   (`<!--…-->`, `<!…>`, `<?…>`) nem tesznek szóközt (`vi<!-- x -->agra` → `viagra`, `acco<wbr>unt` → `account`,
-  `acco<img src=1px.gif>unt` → `account`), minden más tag (`td`/`th`, form-vezérlők, `rt`/`rp`…) szóközt tesz.
+  `acco<img src=1px.gif>unt` → `account`), a többi ismert tag (`SPACE_TAGS`: `td`/`th`, form-vezérlők, `rt`/`rp`…) szóközt tesz.
+- Az ismeretlen tagek (amik nincsenek a `HTML_TAGS`-ben: `<x>`, a Word `<o:p>`, `<st1:city>`, `<u1:p>` tagjei, saját elemek, a
+  `</` + nem betű alakú bogus komment) a böngészőben soron belüli elemek, ezért itt sem törnek sort és szóközt sem tesznek:
+  `vi<x></x>agra` → `viagra`, `Buda<o:p></o:p>pest` → `Budapest`. Spamben ezzel tördelik a szavakat, amit az olvasó egybeírva lát.
+  Ismeretlennek számít az a tag is, aminek a neve a betűk után nem ér véget (`<style="…">`, `<br<br>`, `<p-p>`, `<h7>`; lásd
+  `tag_type()`): a `<style="…">` tartalma a böngészőben látszik, tehát itt is megmarad.
 - Felesleges whitespace összevonása, soronkénti strip.
 - A `LINK_ATTRS` szerinti linkek (sorrendtartó deduplikálással) csak `debug=True` esetén, a debug HTML végére kerülnek
   `URL: <max. 128 karakter>` sorokként; a kinyert szövegbe nem (a Rust port ezért nem is gyűjti őket).
@@ -571,8 +577,10 @@ Egy (kisbetűsített, `<>` nélküli) tagból meghatározza a nevét és típus�
 - `tag`: `bytes`
 - **Visszatérés:** `tuple[int, str]` = `(típus, név)`, ahol típus: `1` = nyitó, `-1` = záró,
   `0` = önzáró / void elem (`br`, `img`, `meta`, …) vagy speciális (`!` = doctype/komment, `?` = XML PI).
-  A névben csak az `a–z` betűket veszi figyelembe (pl. `h1`…`h6` → `h`). Ez szándékos: a számra
-  nincs szükség, a `h` egyben ellenőrizhető (`BLOCK_TAGS`).
+  A `h1`…`h6` neve `h`: a számra nincs szükség, a `h` egyben ellenőrizhető (`BLOCK_TAGS`).
+  A név a HTML5 tokenizer szerint whitespace-ig, `/`-ig vagy a tag végéig tart. Ha a betűk után más áll (`style="x"`, `br<br`,
+  `p-p`, `o:p`, `u1:p`, `h7`), az nem a betűkből álló tag, hanem egy másik, ismeretlen elem: ilyenkor a teljes nevet adja vissza
+  (`style="x"`, `o:p`…), így a `html2text()` nem kezeli `style` blokként, `br`-ként vagy `p`-ként.
 
 ### `parse_ics(data)`
 iCalendar (`.ics`) tartalomból kiszedi a leírást, ennek hiányában az esemény címét.
