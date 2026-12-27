@@ -1,7 +1,7 @@
 //! Az eml2str.py Rust portja: `eml2str(msg, ds2=True)` -> (subject, szoveg), a Pythonnal byte-ra azonos kimenettel.
 //!
-//! Nem portolt (az eml2str()-bol nem erheto el, vagy nalunk nincs telepitve): TNEF (tnef_mini), striprtf (helyette
-//! a beepitett durva RTF kinyero fut, mint a Pythonban striprtf nelkul), docx, get_mimedata, readfolder, decode_from.
+//! Nem portolt (az eml2str()-bol nem erheto el, vagy nalunk nincs telepitve): striprtf (helyette a beepitett durva
+//! RTF kinyero fut, mint a Pythonban striprtf nelkul), docx, get_mimedata (es a MIME-hibalista), readfolder, decode_from.
 
 #[cfg(feature = "python")]
 mod python;
@@ -14,6 +14,8 @@ pub mod rtf;
 mod tables {
     include!(concat!(env!("OUT_DIR"), "/tables.rs"));
 }
+pub mod tnef;
+pub mod transfer;
 mod utf7;
 mod util;
 
@@ -32,32 +34,30 @@ const BOMS: &[(&[u8], &str)] = &[
     (b"\xfe\xff", "utf-16-be"),
 ];
 
-/// parse_ics(): DESCRIPTION vagy X-ALT-DESC (html) mezo
-fn parse_ics(data: &[u8]) -> Result<Vec<u8>, PyErr> {
-    let mut ics: Vec<Vec<u8>> = Vec::new();
-    let mut hdr: Vec<u8> = Vec::new();
-    for line in data.split(|&b| b == b'\n') {
-        if line.first() == Some(&b' ') || line.first() == Some(&b'\t') {
-            hdr.extend_from_slice(brstrip(&line[1..]));
-            continue;
-        }
-        if !hdr.is_empty() {
-            ics.push(std::mem::take(&mut hdr));
-        }
-        hdr = brstrip(line).to_vec();
+/// ICS_PROP_RE.match(): (nev, parameterek, ertek); a parameterben idezojelben kettospont is lehet: ALTREP="cid:..."
+fn ics_prop(l: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    if !l.first()?.is_ascii_alphabetic() {
+        return None;
     }
-    if !hdr.is_empty() {
-        ics.push(hdr);
+    let n = l.iter().take_while(|&&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_').count();
+    let mut i = n;
+    if l.get(i) == Some(&b';') {
+        // a ':'-ig, az idezojeles reszeket atugorva
+        while *l.get(i)? != b':' {
+            i = if l[i] == b'"' { find(l, b"\"", i + 1)? + 1 } else { i + 1 };
+        }
     }
+    (l.get(i) == Some(&b':')).then(|| (&l[..n], &l[n..i], &l[i + 1..]))
+}
+
+/// parse_ics(): a DESCRIPTION vagy X-ALT-DESC (html) mezo, ha nincs (vagy ures), a SUMMARY; az emlekezteto (VALARM) nelkul
+fn parse_ics(data: &[u8]) -> Vec<u8> {
     fn unesc(t: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(t.len());
         let mut i = 0;
         while i < t.len() {
             if t[i] == b'\\' && i + 1 < t.len() && matches!(t[i + 1], b'\\' | b',' | b';' | b'n' | b'N') {
                 out.push(if matches!(t[i + 1], b'n' | b'N') { b'\n' } else { t[i + 1] });
-                i += 2;
-            } else if t[i] == b'\r' && t.get(i + 1) == Some(&b'\n') {
-                out.push(b'\n');
                 i += 2;
             } else {
                 out.push(t[i]);
@@ -66,17 +66,50 @@ fn parse_ics(data: &[u8]) -> Result<Vec<u8>, PyErr> {
         }
         out
     }
-    for x in &ics {
-        let Some(c) = x.iter().position(|&b| b == b':') else { continue };
-        let (k, v) = (&x[..c], &x[c + 1..]);
-        if k.starts_with(b"DESCRIPTION") {
-            return Ok(unesc(v));
-        }
-        if k == b"X-ALT-DESC;FMTTYPE=text/html" {
-            return Ok(html::html2text(&unesc(v)));
+    // a hajtott sorok osszefuzese (a sor vegi szokoz a szoveg resze)
+    let mut ics = Vec::with_capacity(data.len());
+    let mut last = 0;
+    for e in memchr::memchr_iter(b'\n', data) {
+        if e >= last && matches!(data.get(e + 1), Some(b' ' | b'\t')) {
+            let s = if e > last && data[e - 1] == b'\r' { e - 1 } else { e };
+            ics.extend_from_slice(&data[last..s]);
+            last = e + 2;
         }
     }
-    Ok(Vec::new())
+    ics.extend_from_slice(&data[last..]);
+
+    let mut summary = Vec::new();
+    let mut alarm = false;
+    for line in ics.split(|&b| b == b'\n') {
+        let Some((name, par, val)) = ics_prop(brstrip(line)) else { continue };
+        if name == b"BEGIN" || name == b"END" {
+            alarm = name == b"BEGIN" && val == b"VALARM";
+        } else if alarm {
+        } else if name == b"DESCRIPTION" || (name == b"X-ALT-DESC" && par == b";FMTTYPE=text/html") {
+            let mut v = unesc(val);
+            if name != b"DESCRIPTION" {
+                v = html::html2text(&v);
+            }
+            if !bstrip(&v).is_empty() {
+                return v;
+            }
+        } else if name == b"SUMMARY" && summary.is_empty() {
+            summary = unesc(val);
+        }
+    }
+    summary
+}
+
+/// a TNEF (winmail.dat) torzse utf-8-ban: html, kulonben rtf; ures, ha nincs benne torzs. None: az RTF nem dekodolhato
+fn tnef_text(data: &[u8]) -> Option<Vec<u8>> {
+    let Some(t) = tnef::parse_tnef_body(data) else { return Some(Vec::new()) };
+    if let Some(h) = t.htmlbody.filter(|h| !h.is_empty()) {
+        return Some(html::html2text(h.as_bytes()));
+    }
+    let Some(r) = t.rtfbody.filter(|r| !r.is_empty()) else { return Some(Vec::new()) };
+    let cp = rtf::parse_rtfhead(&r, t.codepage.as_deref()).ok()?;
+    let text = codec::decode_name(&r, &cp, Errors::Mixed).unwrap_or_else(|_| codec::decode_utf8(&r, Errors::Mixed));
+    Some(rtf::rtf_to_text(&text, &rtf::rtf_hex_encoding(&cp)).ok()?.into_bytes())
 }
 
 /// decode_payload(data, ctyp, charset) -> dekodolt, megtisztitott szoveg
@@ -96,8 +129,16 @@ pub fn decode_payload(data: &[u8], ctyp: &str, charset: Option<&str>) -> Result<
     let owned: Vec<u8>;
     let ldata = blower(data);
     if ctyp == "text/calendar" || ctyp == "application/ics" {
-        owned = parse_ics(data)?;
+        owned = parse_ics(data);
         data = &owned;
+    } else if ctyp == "application/ms-tnef" {
+        if let Some(t) = tnef_text(data) {
+            if !t.is_empty() {
+                charset = Some("utf-8".to_string());
+            }
+            owned = t;
+            data = &owned;
+        }
     } else if ctyp == "text/html"
         || ctyp == "text/xml"
         || ((ctyp != "text/plain" || contains(&ldata, b"</head>") || contains(&ldata, b"</br>"))
@@ -109,10 +150,10 @@ pub fn decode_payload(data: &[u8], ctyp: &str, charset: Option<&str>) -> Result<
                 || contains(&ldata, b"<center>")
                 || contains(&ldata, b"<a href")))
     {
-        if let Some(p) = find(&ldata, b"<body", 0) {
-            if p > 0 && !bom {
-                charset = html::parse_htmlhead(&data[..p], charset);
-            }
+        // nincs <body>: a meta szinte mindig az elso 512 byte-ban van, csak ott keressuk (egesz tagokban)
+        let p = find(&ldata, b"<body", 0).unwrap_or_else(|| ldata[..ldata.len().min(512)].iter().rposition(|&b| b == b'>').map_or(0, |i| i + 1));
+        if p > 0 && !bom {
+            charset = html::parse_htmlhead(&data[..p], charset);
         }
         let mut conv: Option<Vec<u8>> = None;
         if let Some(cs) = charset.as_deref().filter(|c| !c.is_empty()) {
@@ -227,13 +268,28 @@ pub fn remove_spamtag(text: &str) -> String {
     t
 }
 
-fn leaves<'a, 'b>(e: &'a mime::Eml<'b>, out: &mut Vec<&'a mime::Eml<'b>>) {
+/// Egy level-resz utja: szintenkent (szulo tipusa, sorszam, sajat tipus)
+type Path<'a> = Vec<(&'a str, usize, &'a str)>;
+
+fn leaves<'a, 'b>(e: &'a mime::Eml<'b>, path: &Path<'a>, out: &mut Vec<(&'a mime::Eml<'b>, Path<'a>)>) {
     if e.parts.is_empty() {
-        out.push(e);
-    } else {
-        for p in &e.parts {
-            leaves(p, out);
-        }
+        out.push((e, path.clone()));
+    }
+    for (i, p) in e.parts.iter().enumerate() {
+        let mut path = path.clone();
+        path.push((&e.ctyp, i, &p.ctyp));
+        leaves(p, &path, out);
+    }
+}
+
+/// eml2str.MIXED_MIN: a multipart/mixed kesobbi sima szovege legalabb ilyen hosszu legyen, hogy levaltsa az elsot
+const MIXED_MIN: usize = 500;
+
+/// mixed_siblings(): a ket levelresz egy mixed-szeru multipart kulon tagjaiban van-e (a csatolt level, message/*, nem ilyen)
+fn mixed_siblings(a: &Path, b: &Path) -> bool {
+    match a.iter().zip(b).find(|(x, y)| x.1 != y.1) {
+        Some((_, y)) => !matches!(y.0, "multipart/alternative" | "multipart/report") && !y.2.starts_with("message/"),
+        None => false,
     }
 }
 
@@ -244,33 +300,68 @@ pub fn eml2str(msg: &[u8]) -> Result<(String, String), &'static str> {
 
     let mut subject = String::new();
     for h in &eml.headers {
-        if let Some(c) = h.iter().position(|&b| b == b':') {
-            if h[..c].eq_ignore_ascii_case(b"subject") {
-                if let Ok(s) = hdrdecode4(&h[c + 1..]) {
-                    subject = remove_spamtag(&s);
+        let Some(c) = h.iter().position(|&b| b == b':') else { continue };
+        if h[..c].eq_ignore_ascii_case(b"subject") {
+            if let Ok(s) = hdrdecode4(&h[c + 1..]) {
+                subject = remove_spamtag(&s);
+                // tobb Subject eseten az elso nem ures nyer; ha mind ures, marad az utolso
+                if !py_strip(&subject).is_empty() {
+                    break;
                 }
             }
         }
     }
 
     let mut parts = Vec::new();
-    leaves(&eml, &mut parts);
+    leaves(&eml, &Vec::new(), &mut parts);
     let mut text = String::new();
-    let mut text_len = 0usize;
-    for p in parts {
-        let ctyp = p.ctyp.as_str();
-        let major = ctyp.split('/').next().unwrap();
-        if (major == "text" && p.disp.as_deref() != Some("attachment")) || ctyp == "application/ics" || ctyp == "application/rtf" {
-            let payload = p.payload().unwrap_or_default();
-            let data = decode_payload(&payload, ctyp, p.charset.as_deref()).map_err(|e| e.0)?;
-            let dlen = py_len(&data);
-            let htmlish = ctyp == "text/html" || ctyp == "application/ms-tnef";
-            if text.is_empty() || (htmlish && dlen > 20) || dlen > text_len / 2 || text.starts_with("Spam detection software,") {
-                text = data;
-                text_len = dlen;
+    let mut tpath: Path = Vec::new(); // a text-et ado resz utvonala
+    let mut thtml = false; // es html-e
+    let mut attach = Vec::new(); // a csatolt szoveges reszek
+    for (p, path) in parts {
+        let mut ctyp = p.fixed_type();
+        let attached = p.disp.as_deref() == Some("attachment");
+        let is_text = ctyp.split('/').next() == Some("text");
+        // az atirt tipusu (.doc) RTF csatolmany nem: tobbnyire kartevo, a csali szovege kiszoritana a levelet
+        if (is_text && !attached)
+            || matches!(ctyp.as_str(), "application/ics" | "application/ms-tnef")
+            || (ctyp == "application/rtf" && (p.ctyp == ctyp || !attached))
+        {
+            let Some(payload) = p.text_payload(&mut ctyp) else { continue };
+            if ctyp == "application/pdf" {
+                continue; // a base64 alatt PDF / RTF is lehetett
             }
-            if htmlish && text_len > 200 {
+            let data = decode_payload(&payload, &ctyp, p.charset.as_deref()).map_err(|e| e.0)?;
+            let html = matches!(ctyp.as_str(), "text/html" | "application/ms-tnef");
+            let has_text = !py_strip(&text).is_empty();
+            let better = if has_text && (thtml || !html) && (matches!(ctyp.as_str(), "text/calendar" | "application/ics") || mixed_siblings(&tpath, &path)) {
+                let n = py_len(py_strip(&data));
+                n >= 2 * py_len(py_strip(&text)) && (html || n >= MIXED_MIN)
+            } else {
+                let dlen = py_len(&data);
+                // a betu es szam nelkuli (csak &nbsp;, kep) HTML ne irja felul a jo szoveget
+                (text.is_empty() || (html && dlen > 20) || dlen > py_len(&text) / 2) && !(html && has_text && !data.chars().any(codec::py_isalnum))
+            };
+            if better || text.starts_with("Spam detection software,") {
+                text = data;
+                tpath = path;
+                thtml = html;
+            }
+            if html && py_len(&text) > 200 {
                 break;
+            }
+        } else if ctyp.starts_with("text/") {
+            attach.push((p, ctyp));
+        }
+    }
+    // a levelnek nincs szovege: az elso (nem ures) szoveges csatolmany az
+    for (p, mut ctyp) in attach {
+        if !py_strip(&text).is_empty() {
+            break;
+        }
+        if let Some(d) = p.text_payload(&mut ctyp) {
+            if ctyp.starts_with("text/") {
+                text = decode_payload(&d, &ctyp, p.charset.as_deref()).map_err(|e| e.0)?;
             }
         }
     }

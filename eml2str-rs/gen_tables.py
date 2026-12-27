@@ -119,5 +119,12 @@ import unicodedata
 nd = [c for c in range(0x110000) if unicodedata.category(chr(c)) == 'Nd' and unicodedata.decimal(chr(c)) == 0]
 assert all(unicodedata.decimal(chr(z + i)) == i for z in nd for i in range(10))
 o.write('\n/// Unicode %s Nd blokkok kezdete (a 0 szamjegy kodpontja), rendezve\npub static ND_ZEROS: &[u32] = &[%s];\n' % (unicodedata.unidata_version, ','.join('0x%x' % z for z in nd)))
+# a str.isalnum() karakterei (tartomanyok)
+runs = []
+for c in range(0x80, 0x110000):
+    if chr(c).isalnum():
+        if runs and runs[-1][1] == c - 1: runs[-1][1] = c
+        else: runs.append([c, c])
+o.write('\n/// str.isalnum(): a nem ASCII karakterek tartomanyai (elso, utolso), rendezve\npub static ALNUM: &[(u32, u32)] = &[%s];\n' % ','.join('(0x%x,0x%x)' % tuple(r) for r in runs))
 print('codecs: %d  charmaps: %d  aliases: %d  modules: %d  custom: %d' % (len(codec_list), len(charmaps), len(aliases), len(modules), len(custom)), file=sys.stderr)
 print([c for c in codec_list if c[1] == 'Unsupported'], file=sys.stderr)

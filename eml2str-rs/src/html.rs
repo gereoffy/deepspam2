@@ -167,6 +167,7 @@ fn tag_type(tag: &[u8]) -> (i32, &[u8]) {
         return (0, b"?");
     }
     let mut closing = false;
+    let mut odd = false;
     let mut ns = 0;
     let mut ne = 0; // a nev: tag[ns..ne]
     let mut started = false;
@@ -186,6 +187,7 @@ fn tag_type(tag: &[u8]) -> (i32, &[u8]) {
         }
         if !(97..=122).contains(&c) {
             // csak betuk: a szamjegyek szandekosan kimaradnak (h1..h6 -> "h", igy egyben ellenorizheto)
+            odd = true;
             break;
         }
         if !started {
@@ -194,8 +196,15 @@ fn tag_type(tag: &[u8]) -> (i32, &[u8]) {
         }
         ne = i + 1;
     }
-    // a Python a nevet karakterenkent gyujti: a nev nem feltetlenul folytonos? de: a nev kozben barmilyen mas
-    // karakter break-et okoz, igy folytonos
+    if odd && started {
+        // a betuk utan nem er veget a nev (<style="x">, <br<br>, <o:p>, <h7>): a bongeszonek ez egy masik, ismeretlen elem, a neve
+        // whitespace-ig / '/'-ig tart. Kivetel: h1..h6 -> "h"
+        let rest = &tag[ne..];
+        let heading = &tag[ns..ne] == b"h" && matches!(rest[0], b'1'..=b'6') && matches!(rest.get(1), None | Some(b' ' | b'/' | b'\t' | b'\n' | b'\r' | 0x0c));
+        if !heading {
+            ne += rest.iter().take_while(|&&c| c > 32 && c != b'/').count();
+        }
+    }
     let name = &tag[ns..ne];
     if matches!(name, b"br" | b"area" | b"base" | b"meta" | b"col" | b"embed" | b"hr" | b"img" | b"input" | b"link" | b"param" | b"source" | b"track" | b"wbr") {
         return (0, name);
@@ -274,6 +283,9 @@ pub fn html2text(data: &[u8]) -> Vec<u8> {
     let mut tagbuf: Vec<u8> = Vec::new();
     let mut pre = false; // <pre> (eml2str.PRE_TAGS) belsejeben vagyunk
     let mut in_p = false; // nyitott <p> (a P_CLOSERS blokk-elemek implicit lezarjak)
+    let mut hs: Vec<Vec<u8>> = Vec::new(); // a rejtett elem es a benne nyitott tagek (lasd eml2str.HIDE_ENDERS), ures: nem vagyunk rejtett reszben
+    let mut hbox = false; // a rejtett elem helyet foglal (visibility:hidden), tehat a hatarai sortoresek
+    let mut plen = 0usize; // a [...] kozott megtartott preheader eddigi hossza
 
     while p < n {
         let mut q = p + 1;
@@ -292,9 +304,8 @@ pub fn html2text(data: &[u8]) -> Vec<u8> {
         tagbuf.extend(rawtag.iter().map(|b| b.to_ascii_lowercase()));
         let tag = &tagbuf[..];
         let (tt, ttag) = tag_type(tag);
-        let ttag = ttag.to_vec();
-        let in_block = tt > 0 && matches!(ttag.as_slice(), b"style" | b"script" | b"title" | b"svg" | b"annotation");
-        let pre_tag = matches!(ttag.as_slice(), b"pre" | b"textarea" | b"listing" | b"xmp");
+        let in_block = tt > 0 && matches!(ttag, b"style" | b"script" | b"title" | b"svg" | b"annotation");
+        let pre_tag = matches!(ttag, b"pre" | b"textarea" | b"listing" | b"xmp");
         if pre_tag {
             pre = tt > 0;
         }
@@ -312,7 +323,7 @@ pub fn html2text(data: &[u8]) -> Vec<u8> {
                 let el = 2 + ttag.len();
                 let end = (x + el).min(n);
                 let cand = &data[x..end];
-                if cand.len() == el && cand[0] == b'<' && cand[1] == b'/' && cand[2..].eq_ignore_ascii_case(&ttag) {
+                if cand.len() == el && cand[0] == b'<' && cand[1] == b'/' && cand[2..].eq_ignore_ascii_case(ttag) {
                     break;
                 }
                 if data[x..].starts_with(b"<![CDATA[") {
@@ -332,59 +343,107 @@ pub fn html2text(data: &[u8]) -> Vec<u8> {
         }
         p = np.unwrap_or(n);
 
+        // rejtett szoveg: hidden = a kovetkezo tagig tarto szoveg nem latszik
+        let mut hidden = false;
+        let mut sub = false; // az elem teljes tartalma rejtett, nem csak a kovetkezo tagig
+        let mut none = false; // display:none
+        let mut nobox = !hs.is_empty(); // a tag nem jelenik meg: nem tor sort es nem tesz szokozt
+        let mut adaptive = false; // ms teams hidden base64 data (csak rejtett szovegnel szamit)
+        if tt >= 0 && contains(tag, b"style") && !matches!(ttag, b"!" | b"?") {
+            // minden whitespace torlese (tag.translate(None, b' \t\n\r\x0b\x0c')): display : none, display:\tnone, es a
+            // sortoressel szettort stilus is (a Postfix pl. 990 karakternel CRLF+szokozzel tordel: font-s\n ize:1px)
+            let tag2: Vec<u8> = tag.iter().copied().filter(|&b| !is_bws(b)).collect();
+            none = contains(&tag2, b"display:none");
+            if tt == 0 {
+                nobox = nobox || none; // void elem (br, hr, img, input...): a stilusa csak onmagara vonatkozik
+            } else {
+                // a backface-visibility:hidden nem rejt el semmit
+                sub = none || (contains(&tag2, b"visibility:hidden") && contains(&replace(&tag2, b"backface-visibility", b""), b"visibility:hidden"));
+                hidden = sub || font_size_hidden(&tag2) || max_height_hidden(&tag2) || contains(&tag2, b"mso-hide:all") || opacity_hidden(&tag2);
+            }
+            adaptive = contains(&tag2, b"signedadaptivecard");
+        }
+        if !hs.is_empty() {
+            let first = hs[0].as_slice();
+            if tt > 0 {
+                if (hide_ender(first, ttag) && !hs.iter().any(|t| matches!(t.as_slice(), b"table" | b"ul" | b"ol")))
+                    || (in_p && matches!(first, b"span" | b"label") && hide_ender(b"p", ttag))
+                {
+                    hs.clear(); // implicit lezaras (a <p>-vel egyutt a benne nyitott span is lezarul)
+                    nobox = false;
+                } else if hs.len() < 200 {
+                    hs.push(ttag.to_vec()); // korlat: rosszindulatu, nagyon mely egymasba agyazasnal se legyen negyzetes
+                }
+            } else if tt < 0 {
+                if let Some(i) = hs.iter().rposition(|t| t == ttag) {
+                    hs.truncate(i); // a benne lezaratlanul maradt tagekkel egyutt
+                    if hs.is_empty() {
+                        nobox = !hbox; // a rejtett elem sajat zaro tagje
+                    }
+                } else if is_inline_tag(first) || !(is_inline_tag(ttag) || ttag == b"p") {
+                    hs.clear(); // kivul nyitott elem zarodik (blokkot a </b>, </p> nem zar le)
+                    nobox = false;
+                }
+            }
+        }
+        if sub && hs.is_empty() {
+            hs.push(ttag.to_vec());
+            hbox = !none;
+            nobox = none;
+        }
+        if !hs.is_empty() {
+            // a cellan kivuli szoveget a bongeszo kiemeli a tablazatbol: lathato
+            hidden = !matches!(hs[0].as_slice(), b"table" | b"tbody" | b"tr") || hs.iter().any(|t| matches!(t.as_slice(), b"td" | b"th"));
+        }
+
         if in_block {
             continue;
         }
 
         let txt = &data[q.min(p)..p];
 
-        if contains(tag, b"style") {
-            // minden whitespace torlese (tag.translate(None, b' \t\n\r\x0b\x0c')): display : none, display:\tnone, es a
-            // sortoressel szettort stilus is (a Postfix pl. 990 karakternel CRLF+szokozzel tordel: font-s\n ize:1px)
-            let tag2: Vec<u8> = tag.iter().copied().filter(|&b| !is_bws(b)).collect();
-            if contains(&tag2, b"display:none")
-                || font_size_hidden(&tag2)
-                || contains(&tag2, b"max-height:0p")
-                || contains(&tag2, b"mso-hide:all")
-                || opacity_hidden(&tag2)
-            {
-                if contains(&tag2, b"signedadaptivecard") {
-                    continue;
-                }
-                if contains(&tag2, b"display:none") && tlen == 0 && bstrip(txt).len() >= 3 {
-                    text.push(b'[');
-                    text.extend_from_slice(txt);
-                    text.extend_from_slice(b"] ");
-                }
-                continue;
-            }
-        }
-
         // sortores-jelolok a bongeszo (innerText) szerint, lasd eml2str.BLOCK_TAGS: <br> sortores (a </br> is), p bekezdeshatar
         // (ures sor), a tobbi blokk-elem nyito es zaro tagje blokkhatar (sortores); a futamokat a vegen a render_breaks() oldja fel
-        if ttag.as_slice() == b"br" {
+        if nobox {
+            if in_p && tt >= 0 && hide_ender(b"p", ttag) {
+                text.extend_from_slice(b"<P>"); // a nem latszo blokk is lezarja a nyitott <p>-t
+                in_p = false;
+            } else if hs.is_empty() && tt < 0 && plen > 0 && tlen == 0 && !is_inline_tag(ttag) {
+                text.extend_from_slice(b"<B>"); // a [preheader] blokk utan uj sor
+            }
+        } else if ttag == b"br" {
             text.extend_from_slice(b"<BR>");
-        } else if ttag.as_slice() == b"p" {
+        } else if ttag == b"p" {
             text.extend_from_slice(b"<P>");
             in_p = tt > 0;
-        } else if pre_tag || is_block_tag(&ttag) {
-            if in_p && tt >= 0 && closes_p(&ttag) {
+        } else if pre_tag || is_block_tag(ttag) {
+            if in_p && tt >= 0 && closes_p(ttag) {
                 // a nyito blokk-tag implicit lezarja a <p>-t (eml2str.P_CLOSERS)
                 text.extend_from_slice(b"<P>");
                 in_p = false;
             } else {
                 text.extend_from_slice(b"<B>");
             }
-        } else if !matches!(
-            ttag.as_slice(),
-            b"wbr" | b"span" | b"a" | b"b" | b"i" | b"u" | b"em" | b"strong" | b"abbr" | b"font" | b"s" | b"strike" | b"small" | b"big" | b"tt"
-                | b"sub" | b"sup" | b"code" | b"kbd" | b"samp" | b"var" | b"cite" | b"q" | b"dfn" | b"mark" | b"ins" | b"del" | b"bdi" | b"bdo"
-                | b"time" | b"data" | b"label" | b"nobr" | b"acronym" | b"blink" | b"img" | b"!" | b"?"
-        ) {
-            // inline (phrasing) elemek es a kommentek nem torik meg a szot (eml2str.INLINE_TAGS): vi<!-- x -->agra = viagra,
-            // acco<wbr>unt, acco<img src=1px>unt, x<sup>2</sup>; minden mas tag szokozt tesz
+        } else if is_space_tag(ttag) {
+            // az inline (phrasing) elemek, a kommentek es az ismeretlen tagek nem torik meg a szot: vi<!-- x -->agra = viagra,
+            // acco<wbr>unt, vi<x></x>agra; a tobbi ismert tag (cellak, form-vezerlok...) szokozt tesz
             text.push(b' ');
         }
+
+        if hidden {
+            if adaptive || contains(tag, b"signedadaptivecard") {
+                continue;
+            }
+            // preview header; a hosszu toltelekszoveg nem az
+            if !hs.is_empty() && tlen == 0 && plen + txt.len() <= 2000 && bstrip(txt).len() >= 3 {
+                plen += txt.len();
+                text.push(b'[');
+                text.extend_from_slice(txt);
+                text.extend_from_slice(b"] ");
+            }
+            continue;
+        }
+
         if pre {
             // whitespace-megorzo elem: a sorvegek sortoresek (<BR>); a nyito tag utani elso sorveg a HTML szerint nem szamit
             let mut t = txt;
@@ -423,6 +482,53 @@ fn is_block_tag(t: &[u8]) -> bool {
             | b"nav" | b"main" | b"figure" | b"figcaption" | b"form" | b"fieldset" | b"legend" | b"details" | b"summary" | b"center" | b"dir"
             | b"menu" | b"dialog" | b"hgroup" | b"select" | b"option" | b"optgroup" | b"html" | b"head" | b"body"
     )
+}
+
+/// eml2str.INLINE_TAGS: soron beluli elemek (es kommentek), nem torik meg a szot
+fn is_inline_tag(t: &[u8]) -> bool {
+    matches!(
+        t,
+        b"wbr" | b"span" | b"a" | b"b" | b"i" | b"u" | b"em" | b"strong" | b"abbr" | b"font" | b"s" | b"strike" | b"small" | b"big" | b"tt"
+            | b"sub" | b"sup" | b"code" | b"kbd" | b"samp" | b"var" | b"cite" | b"q" | b"dfn" | b"mark" | b"ins" | b"del" | b"bdi" | b"bdo"
+            | b"time" | b"data" | b"label" | b"nobr" | b"acronym" | b"blink" | b"img" | b"!" | b"?" | b"style" | b"script" | b"title"
+            | b"meta" | b"link" | b"base"
+    )
+}
+
+/// eml2str.SPACE_TAGS a br, p es a blokk-elemek nelkul (azok sortorest adnak): szokoz kerul a helyukre
+fn is_space_tag(t: &[u8]) -> bool {
+    matches!(
+        t,
+        b"annotation" | b"applet" | b"area" | b"audio" | b"basefont" | b"bgsound" | b"button" | b"canvas" | b"col" | b"colgroup" | b"datalist"
+            | b"embed" | b"frame" | b"frameset" | b"iframe" | b"input" | b"map" | b"marquee" | b"math" | b"meter" | b"noframes" | b"noscript"
+            | b"object" | b"output" | b"param" | b"picture" | b"plaintext" | b"progress" | b"rp" | b"rt" | b"ruby" | b"slot" | b"source"
+            | b"svg" | b"td" | b"template" | b"th" | b"track" | b"video"
+    )
+}
+
+/// eml2str.HIDE_ENDERS: a tag nyito tagje implicit lezarja-e a (rejtett) elem-et
+fn hide_ender(elem: &[u8], tag: &[u8]) -> bool {
+    match elem {
+        b"p" => tag == b"p" || closes_p(tag),
+        b"td" | b"th" => matches!(tag, b"td" | b"th" | b"tr" | b"tbody"),
+        b"tr" => matches!(tag, b"tr" | b"tbody"),
+        b"li" => tag == b"li",
+        _ => false,
+    }
+}
+
+/// eml2str.max_height_hidden(): az utolso max-height nulla-e (`max-height:0*\.?0+(?![0-9.%])`)
+fn max_height_hidden(tag: &[u8]) -> bool {
+    let Some(p) = memchr::memmem::rfind(tag, b"max-height:") else { return false };
+    let zeros = |d: &[u8]| d.iter().take_while(|&&b| b == b'0').count();
+    let mut d = &tag[p + 11..];
+    let mut n = zeros(d);
+    d = &d[n..];
+    if d.first() == Some(&b'.') {
+        n = zeros(&d[1..]);
+        d = &d[1 + n..];
+    }
+    n > 0 && !matches!(d.first(), Some(b'0'..=b'9' | b'.' | b'%'))
 }
 
 /// eml2str.P_CLOSERS: a nyito tagjuk implicit lezarja a nyitott <p>-t (HTML parser: "close a p element")

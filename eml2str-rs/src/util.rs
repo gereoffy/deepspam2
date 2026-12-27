@@ -81,3 +81,9 @@ pub fn py_len(s: &str) -> usize {
     s.chars().count()
 }
 
+
+/// str.strip()
+#[inline]
+pub fn py_strip(s: &str) -> &str {
+    s.trim_matches(py_isspace)
+}

@@ -1,7 +1,7 @@
 //! RTF: parse_rtfhead, rtf_hex_encoding, rtf_fallback_text (a striprtf nelkuli durva kinyero), fix_surrogates
 
 use crate::codec::{decode_name, lookup, Errors, Kind};
-use crate::util::find;
+use crate::util::{find, py_isspace};
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -47,13 +47,15 @@ pub fn rtf_hex_encoding(cp: &str) -> String {
 const SKIP_GROUPS: &[&str] = &[
     "fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "objdata", "header", "headerl", "headerr", "headerf",
     "footer", "footerl", "footerr", "footerf", "listtable", "listoverridetable", "rsidtbl", "generator", "themedata",
-    "colorschememapping", "datastore", "latentstyles", "xmlnstbl", "fldinst", "shprslt", "sp", "sn", "sv",
+    "colorschememapping", "datastore", "latentstyles", "lsdlockedexcept", "xmlnstbl", "fldinst", "shprslt", "sp", "sn", "sv",
 ];
-const TRANSPARENT_GROUPS: &[&str] = &["shpinst", "do"];
+const TRANSPARENT_GROUPS: &[&str] = &["shpinst", "do", "footnote"];
 
 fn fcharset_cp(n: i64) -> Option<&'static str> {
     Some(match n {
-        0 => "cp1252", 77 => "mac-roman", 128 => "cp932", 129 => "cp949", 130 => "johab", 134 => "gbk", 136 => "big5",
+        0 => "cp1252", 77 => "mac-roman", 78 => "mac_japanese", 79 => "mac_chinesetrad", 80 => "mac_korean", 81 => "mac_arabic",
+        82 => "mac_hebrew", 83 => "mac-greek", 84 => "mac-cyrillic", 85 => "mac_chinesesimp", 86 => "mac_rumanian",
+        87 => "mac_ukrainian", 88 => "mac_thai", 89 => "mac_ce", 128 => "cp932", 129 => "cp949", 130 => "johab", 134 => "gbk", 136 => "big5",
         161 => "cp1253", 162 => "cp1254", 163 => "cp1258", 177 => "cp1255", 178 => "cp1256", 186 => "cp1257",
         204 => "cp1251", 222 => "cp874", 238 => "cp1250", 254 => "cp437", 255 => "cp850",
         _ => return None,
@@ -110,7 +112,10 @@ fn re_fcharset() -> &'static Regex {
 /// rtf_font_codepages(): {\fonttbl{\f0...\fcharset238 ...;}...} -> {"0": "cp1250", ...}
 fn font_codepages(text: &str) -> HashMap<String, &'static str> {
     let mut fonts = HashMap::new();
-    let Some(ms) = text.find("{\\fonttbl") else { return fonts };
+    // \{\s*\\fonttbl
+    let Some(ms) = text.match_indices('{').map(|(i, _)| i).find(|&i| text[i + 1..].trim_start_matches(py_isspace).starts_with("\\fonttbl")) else {
+        return fonts;
+    };
     // text[ms:ms+1000000] kodpontokban
     let lim = match text[ms..].char_indices().nth(1_000_000) { Some((i, _)) => ms + i, None => text.len() };
     let b = text.as_bytes();
@@ -290,6 +295,9 @@ pub fn rtf_to_text(text: &str, encoding: &str) -> Result<String, PyErr> {
         if !hexes.is_empty() && !is_hex {
             flush_hex(&mut out, &mut hexes, &fonts, &font, encoding)?;
         }
+        if matches!(tok, Tok::Newline) {
+            continue; // sorvege: nem szamit, a {\n\*\szo is a csoport eleje
+        }
         let after_star = star;
         star = false;
         if curskip > 0 {
@@ -347,8 +355,8 @@ pub fn rtf_to_text(text: &str, encoding: &str) -> Result<String, PyErr> {
                 }
                 if after_star && TRANSPARENT_GROUPS.contains(&word) {
                     skip = stack.last().map_or(false, |s| s.0);
-                } else if first && SKIP_GROUPS.contains(&word) {
-                    skip = true;
+                } else if SKIP_GROUPS.contains(&word) {
+                    skip = true; // nem csak a csoport elejen: {\object\objw1\*\objdata ...}, { \fonttbl ...}
                 } else if word == "f" && arg.is_some() {
                     font = arg.map(str::to_string);
                 } else if word == "deff" && arg.is_some() {

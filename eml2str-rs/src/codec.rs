@@ -46,6 +46,23 @@ pub enum Errors {
     /// mixed_iso8859-2 / mixed_cp1250 / mixed_cp1251: a lo..FF byte-ok a megadott kodlap szerint (kodpontok, 0xFFFE = nem definialt)
     MixedCs(&'static [u32], u8),
     Ignore,
+    /// a Python 'replace' kezeloje: hibankent egy U+FFFD (a TNEF torzsehez)
+    Replace,
+}
+
+impl Errors {
+    /// ignore / replace: a teljes hibas szekvencia atugrasa (replace: egy U+FFFD-vel), kulonben None
+    #[inline]
+    pub(crate) fn skip(self, out: &mut String, end: usize) -> Option<usize> {
+        match self {
+            Errors::Ignore => Some(end),
+            Errors::Replace => {
+                out.push('\u{fffd}');
+                Some(end)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A dekodolas sikertelen (Python UnicodeError vagy LookupError)
@@ -163,6 +180,7 @@ pub(crate) fn handler_push(out: &mut String, b: u8, errors: Errors) {
     let r = registry();
     match errors {
         Errors::Ignore => {}
+        Errors::Replace => out.push('\u{fffd}'),
         Errors::MixedCs(tbl, lo) if b >= lo && tbl[(b - lo) as usize] != 0xfffe => push_cp(out, tbl[(b - lo) as usize]),
         _ => match r.charrefs[b as usize] {
             Some(s) => out.push_str(s),
@@ -213,7 +231,7 @@ pub(crate) fn cesu8_pair(data: &[u8], pos: usize) -> Option<char> {
 /// a mixed / mixed_* hibakezelo egy hibahelyen (Python: mixed_decoder / _mixed_factory handler): CESU-8 par -> a karakter es
 /// 6 byte-tal tovabb, kulonben a hibas byte invalid_charrefs / latin1 szerint es 1 byte-tal tovabb. Visszaadja az uj poziciot.
 pub(crate) fn handler_at(out: &mut String, data: &[u8], pos: usize, errors: Errors) -> usize {
-    if !matches!(errors, Errors::Ignore) {
+    if !matches!(errors, Errors::Ignore | Errors::Replace) {
         if let Some(c) = cesu8_pair(data, pos) {
             out.push(c);
             return pos + 6;
@@ -263,16 +281,9 @@ pub fn decode_utf8(data: &[u8], errors: Errors) -> String {
             Err(e) => {
                 let good = e.valid_up_to();
                 out.push_str(unsafe { std::str::from_utf8_unchecked(&rest[..good]) });
-                match errors {
-                    Errors::Ignore => {
-                        let n = e.error_len().unwrap_or(rest.len() - good);
-                        rest = &rest[good + n..];
-                    }
-                    _ => {
-                        let np = handler_at(&mut out, rest, good, errors);
-                        rest = &rest[np..];
-                    }
-                }
+                let end = good + e.error_len().unwrap_or(rest.len() - good);
+                let np = errors.skip(&mut out, end).unwrap_or_else(|| handler_at(&mut out, rest, good, errors));
+                rest = &rest[np..];
             }
         }
     }
@@ -324,10 +335,7 @@ fn decode_utf16(data: &[u8], le: bool, errors: Errors) -> String {
                 end = i + 2;
             }
         }
-        match errors {
-            Errors::Ignore => i = end,
-            _ => i = handler_at(&mut out, data, start, errors),
-        }
+        i = errors.skip(&mut out, end).unwrap_or_else(|| handler_at(&mut out, data, start, errors));
     }
     out
 }
@@ -352,10 +360,7 @@ fn decode_utf32(data: &[u8], le: bool, errors: Errors) -> String {
             start = i;
             end = i + 4;
         }
-        match errors {
-            Errors::Ignore => i = end,
-            _ => i = handler_at(&mut out, data, start, errors),
-        }
+        i = errors.skip(&mut out, end).unwrap_or_else(|| handler_at(&mut out, data, start, errors));
     }
     out
 }
@@ -383,10 +388,8 @@ fn decode_mb(data: &[u8], enc: &'static encoding_rs::Encoding, errors: Errors) -
                 DecoderResult::OutputFull => continue,
                 DecoderResult::Malformed(bad, extra) => {
                     let bad_start = pos + read_total - extra as usize - bad as usize;
-                    match errors {
-                        Errors::Ignore => pos = bad_start + (bad as usize).max(1),
-                        _ => pos = handler_at(&mut out, data, bad_start, errors),
-                    }
+                    let end = bad_start + (bad as usize).max(1);
+                    pos = errors.skip(&mut out, end).unwrap_or_else(|| handler_at(&mut out, data, bad_start, errors));
                     break;
                 }
             }
@@ -533,6 +536,15 @@ pub fn safe_decode(data: &[u8], cs: Option<&str>, errors: Errors, hint: Option<&
         }
     }
     decode(data, codec, errors).unwrap_or_else(|_| decode_utf8(data, Errors::Mixed))
+}
+
+/// str.isalnum() egy karakterre (a tablat a gen_tables.py a fordito Pythonbol generalja)
+pub fn py_isalnum(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric();
+    }
+    let i = tables::ALNUM.partition_point(|&(a, _)| a <= c as u32);
+    i > 0 && c as u32 <= tables::ALNUM[i - 1].1
 }
 
 /// eml2str.fix_mojibake(): a MOJI tabla alakjai (magyar / nemet ekezetes betuk es nehany irasjel hibasan dekodolt utf-8 alakja,

@@ -98,20 +98,14 @@ pub fn decode_utf7(data: &[u8], errors: Errors) -> String {
                 err_end = Some(s); // unexpected special character
             }
             if let Some(e) = err_end {
-                s = match errors {
-                    Errors::Ignore => e,
-                    _ => handler_at(&mut out, data, startinpos, errors),
-                };
+                s = errors.skip(&mut out, e).unwrap_or_else(|| handler_at(&mut out, data, startinpos, errors));
             }
         }
         // a string vege: lezaratlan shift-szekvencia
         if in_shift {
             in_shift = false;
             if surrogate != 0 || b64bits >= 6 || (b64bits > 0 && b64buf != 0) {
-                s = match errors {
-                    Errors::Ignore => n,
-                    _ => handler_at(&mut out, data, startinpos, errors),
-                };
+                s = errors.skip(&mut out, n).unwrap_or_else(|| handler_at(&mut out, data, startinpos, errors));
                 if s < n {
                     continue;
                 }

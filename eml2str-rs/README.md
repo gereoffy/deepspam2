@@ -6,6 +6,14 @@ részek jelentenek, lásd az ismert eltéréseknél.
 
 ## Állapot
 
+- **Python-szinkron, 2026-12-27:** átvezetve az `eml2str.py` november 14. és december 27. közötti összes változása, ami az
+  `eml2str()` kimenetére hat: rejtett HTML-elemek teljes tartalma és sortörései, ismeretlen tagok, `multipart/mixed` részek
+  közti választás, hiányzó / hibás boundary, fejléc és Content-Type, jelöletlen base64 / quoted-printable, PDF- és RTF-felismerés,
+  naptár (SUMMARY, VALARM, idézőjeles paraméterek), több Subject, szöveges csatolmány törzs híján, RTF-csoportok és Macintosh
+  kódlapok. Új a TNEF (`winmail.dat`) html- és rtf-törzsének kinyerése is.
+  Ellenőrzés: 21 regressziós teszt; 280 000 célzott véletlen teszt (HTML, QP, base64, MIME, ICS, RTF, TNEF): **0 eltérés**; valódi
+  levelek (kb. 575 000, köztük a 2015, HUN.ALL, SPAM, Junk-all és a hibás MIME-szerkezetű gyűjtemények): csak CJK-szövegű levelek
+  térnek el (39 db); 45 000 fuzz-levél: 674 eltérés, mind CJK. A sebesség nem változott (Junk-all: 2,7 s, CPython 3.9: 21,1 s).
 - **Kevert UTF-8 felismerés, 2026-11-14:** az `is_utf8_mixed()` a Python teljes `_ACCENT_LETTERS` készletét
   követi, az `ä`, `Ä`, `ß` betűkkel és az `n=0` esettel együtt. Ellenőrzés: 12 regressziós teszt, release build,
   valamint 80 628 közvetlen Python–Rust összehasonlítás (az összes kétbájtos bemenet, változó küszöbök és
@@ -114,7 +122,7 @@ egymásba ágyazott levélen `RecursionError`-t, sőt fatális `Cannot recover f
 | Eset | Python | Rust |
 |---|---|---|
 | utf-7 szöveg, benne magában álló surrogate (`+2D3-`) | a str-ben marad a lone surrogate | U+FFFD (a Rust `String` nem tud surrogate-ot tárolni) |
-| CJK kódlap (gbk, gb18030, big5, shift_jis, euc-jp, euc-kr, iso-2022-jp...), érvényes bájtsorozat | dekódolja | ugyanaz (encoding_rs) |
+| CJK kódlap (gbk, gb18030, big5, shift_jis, euc-jp, euc-kr, iso-2022-jp...), érvényes bájtsorozat | dekódolja | ugyanaz (encoding_rs), néhány írásjel kivételével (pl. iso-2022-jp mínuszjel: Python U+2212, Rust U+FF0D) |
 | CJK kódlap, hibás bájtsorozat | a CPython CJK-dekóderének hibahatárai | az encoding_rs (WHATWG) hibahatárai, így más bájtokra jut a `mixed` csere |
 | ritka CJK változatok (shift_jis_2004, euc-jisx0213, iso-2022-jp-2/2004/3, big5hkscs) | a saját kiterjesztéseikkel | az alap kódlapként (shift_jis, euc-jp, iso-2022-jp, big5) |
 | `hz`, `johab`, `iso-2022-kr`, `raw-unicode-escape`, `unicode-escape`, `punycode` mint charset | dekódolja | utf-8 + mixed visszaesés |
@@ -124,21 +132,22 @@ A CJK-eltérések szándékosak: a deepspam2 tokenizere a nem latin karaktereket
 pedig nem fordult elő CJK charset. Pontos CJK-táblák helyett ezért az encoding_rs crate dekódol (a Firefox
 kódlap-könyvtára, a táblái a binárisba fordulnak).
 
-**Fontos:** a port a *mostani* telepítést követi, amelyben nincs `striprtf` és nincs `tnef_mini`:
+**Fontos:** a port a *mostani* telepítést követi, amelyben nincs `striprtf`, de van `tnef_mini` (a repo része):
 
 - RTF-nél a beépített tartalék kinyerő fut (`rtf_fallback_text`), ezt portoltam.
-- A TNEF (`winmail.dat`) részeket az `eml2str` kihagyja.
+- A TNEF (`winmail.dat`) html- vagy rtf-törzsét a `tnef_mini.py` portja (`src/tnef.rs`) nyeri ki.
 
-Ha élesben bármelyik csomag telepítve van, az RTF- vs. TNEF-tartalmú levelekre a Python kimenete el fog térni ettől.
+Ha élesben telepítve van a `striprtf`, vagy hiányzik a `tnef_mini.py`, az RTF- vs. TNEF-tartalmú levelekre a Python kimenete
+el fog térni ettől.
 
-Nem portolt, mert az `eml2str()` nem használja: `get_mimedata`, `readfolder`, `decode_from`, `parse_docx`,
+Nem portolt, mert az `eml2str()` nem használja: `get_mimedata`, a MIME-hibák listája és pontozása (`_mime_errors`), `readfolder`, `decode_from`, `parse_docx`,
 `vocab_split`, `remove_url`, `html_extract_attr` / `LINK_ATTRS` (az `URL:` sorok csak a `html2text(debug=True)` kimenetében vannak).
 
 ## Táblák (Python-verziófüggő!)
 
 A charset-kezelés a Python `codecs` viselkedését követi. Ezt a fordításkor generált `tables.rs` biztosítja:
 codec-névfeloldás (`codecs.lookup` + az `eml2str` saját aliasai és felülírásai), a Python egybájtos kódtáblái,
-HTML5-entitások, `invalid_charrefs`, a mojibake-alakok (`MOJI`, 947 alak a Python `_MOJI`-ból, a `fix_chars` előtti `fix_mojibake`-hez), és a Unicode decimális számjegy-blokkok (`ND_ZEROS`, a `unicodedata`-ból): az RTF
+HTML5-entitások, `invalid_charrefs`, a mojibake-alakok (`MOJI`, 947 alak a Python `_MOJI`-ból, a `fix_chars` előtti `fix_mojibake`-hez), a `str.isalnum()` karakterei (`ALNUM`), és a Unicode decimális számjegy-blokkok (`ND_ZEROS`, a `unicodedata`-ból): az RTF
 `\uN`, `\ucN`, `\binN`, `\fN`, `\fcharsetN` argumentumában a Python `re` `\d`-je és az `int()` minden Nd számjegyet
 elfogad, a Rust ugyanezt a táblát használja. A utf-7 dekóder a CPython C-kódját követi, a CJK kódlapokat az
 encoding_rs dekódolja.
@@ -148,7 +157,9 @@ encoding_rs dekódolja.
 | Fájl | Tartalom |
 |---|---|
 | `src/lib.rs` | `eml2str()`, `decode_payload()`, `hdrdecode4()`, `parse_ics()`, `remove_spamtag()` |
-| `src/mime.rs` | `parse_eml()`, `parse_ctyp()`, `decode_body()`, a `binascii` `a2b_base64` / `a2b_qp` pontos megfelelője |
+| `src/transfer.rs` | jelöletlen vagy többszörös base64 / QP feloldása (`undo_transfer()`, `qp_detect()`, `qp_decode()`), PDF- / RTF-felismerés |
+| `src/tnef.rs` | TNEF (`winmail.dat`) html- / rtf-törzse, LZFu kitömörítés (a `tnef_mini.py` portja) |
+| `src/mime.rs` | `parse_eml()`, `parse_ctyp()`, `decode_body()`, `text_payload()`, a `binascii` `a2b_base64` / `a2b_qp` pontos megfelelője |
 | `src/html.rs` | `html2text()`, `html.unescape()` (Python stdlib), `parse_htmlhead()` (az URL-kinyerés nincs portolva: a Python csak a debug kimenetbe teszi) |
 | `src/rtf.rs` | `parse_rtfhead()`, a tartalék RTF-kinyerő (a legkülső `}` után vége, tartományon kívüli `\uN` → U+FFFD, johab fallback), `fix_surrogates()` |
 | `src/codec.rs` | `codecs.lookup`, `safe_decode()` (a `hint` és a cp1251 → `cyrillic_like()` ellenőrzés is), `ascii_compatible()`, a `mixed` hibakezelők (CESU-8 párokkal, `handler_at`), `decode_utf8_cesu()`, UTF-8/16/32, egybájtos kódlapok |
@@ -169,7 +180,7 @@ megfelelője, `src/html.rs: tag_end()`).
 
 ## Karbantartás
 
-Ha az `eml2str.py`-ben az `eml2str()`-t érintő rész változik (`parse_eml`, `decode_payload`, `html2text`, `hdrdecode4`,
+Ha az `eml2str.py`-ben (vagy a `tnef_mini.py`-ben) az `eml2str()`-t érintő rész változik (`parse_eml`, `decode_payload`, `html2text`, `hdrdecode4`,
 a charset-kezelés…), a Rust oldalt is ugyanígy kell módosítani, utána ellenőrizni:
 
 ```bash
