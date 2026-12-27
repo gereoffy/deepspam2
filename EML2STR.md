@@ -582,7 +582,7 @@ Beépített, függőség nélküli, egymenetes RTF → szöveg kinyerő (tartal�
 - A tokeneket (`rtf_token_re`: vezérlőszó, `\'xx`, szimbólum, `{`/`}`, sima szöveg) sorra illeszti, a csoportok
   állapotát (rejtett-e, `\ucN`, aktuális font) veremben tartja.
 - Kihagyja a `\*`-gal kezdődő csoportokat és az `rtf_skip_groups` csoportjait (font-, szín-, stílus- és
-  listatáblák, `\info`, kép, objektum, fejléc/lábléc, mezőkód, `\shprslt`, alakzat-tulajdonságok).
+  listatáblák, a rejtett stílusok listája önmagában is (`\lsdlockedexcept`), `\info`, kép, objektum, fejléc/lábléc, mezőkód, `\shprslt`, alakzat-tulajdonságok).
   A `\*\shpinst` és `\*\do` (szövegdobozok, régi rajzobjektumok), valamint a `\*`-gal jelölt lábjegyzet (`\*\footnote`) szövege bekerül, a `\shprslt`-másolat nem.
 - Az `rtf_skip_groups` szavai a csoporton belül bárhol állhatnak, onnantól rejtenek a csoport végéig (`{\object\objw1\*\objdata …}`,
   `{ \fonttbl …}`). A `\*` viszont csak a csoport elején rejt (előtte sortörés lehet): a közepén látható szöveg is követheti (`\b\*\cs121 szöveg`).

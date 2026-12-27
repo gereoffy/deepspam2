@@ -534,7 +534,7 @@ rtf_token_re=re.compile(r"\\([a-zA-Z]{1,32})(-?\d{1,10})? ?|\\'([0-9a-fA-F]{2})|
 # csoportok, amiknek a tartalma nem szoveg (a \* -gal jelolteken kivul)
 rtf_skip_groups={'fonttbl','colortbl','stylesheet','info','pict','object','objdata','header','headerl','headerr',
     'headerf','footer','footerl','footerr','footerf','listtable','listoverridetable','rsidtbl','generator',
-    'themedata','colorschememapping','datastore','latentstyles','xmlnstbl','fldinst','shprslt','sp','sn','sv'}
+    'themedata','colorschememapping','datastore','latentstyles','lsdlockedexcept','xmlnstbl','fldinst','shprslt','sp','sn','sv'}
 # \* -os csoportok, amiknek a szovege a dokumentum resze: szovegdobozok ({\shp{\*\shpinst ...{\shptxt ...}}})
 # es regi rajzobjektumok ({\*\do ...{\dptxbxtext ...}}); a \shprslt masolatot (ugyanaz a szoveg) kihagyjuk
 # a labjegyzet is latszik, akar \* -gal, akar anelkul all

@@ -29,5 +29,9 @@ class TestRtfFallback(unittest.TestCase):
     def test_star_inside_a_group_does_not_hide(self):
         self.check(r"{\rtf1 a{\b\*\cs121 text}b}","atextb")
 
+    def test_lsdlockedexcept_without_latentstyles(self):
+        self.check(r"{\rtf1{\lsdlockedexcept \lsdqformat2 Normal;\lsdpriority9 heading 1;}text}","text")
+        self.check(r"{\rtf1{\*\latentstyles{\lsdlockedexcept Normal;}}text}","text")
+
 if __name__=="__main__":
     unittest.main()
