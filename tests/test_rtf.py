@@ -33,5 +33,10 @@ class TestRtfFallback(unittest.TestCase):
         self.check(r"{\rtf1{\lsdlockedexcept \lsdqformat2 Normal;\lsdpriority9 heading 1;}text}","text")
         self.check(r"{\rtf1{\*\latentstyles{\lsdlockedexcept Normal;}}text}","text")
 
+    def test_mac_charsets(self):
+        for n,expected in ((77,"\u2026"),(84,"\u2026"),(83,"\u2026"),(89,"\u2026"),(78,"\uff89"),(200,"\u00c9")):  # 200: nincs ilyen, marad a cp1252
+            with self.subTest(fcharset=n):
+                self.check(r"{\rtf1\ansi{\fonttbl{\f0\fcharset%d X;}}\f0\'c9}"%n,expected)
+
 if __name__=="__main__":
     unittest.main()

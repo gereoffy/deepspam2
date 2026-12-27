@@ -540,7 +540,10 @@ rtf_skip_groups={'fonttbl','colortbl','stylesheet','info','pict','object','objda
 # a labjegyzet is latszik, akar \* -gal, akar anelkul all
 rtf_transparent_groups={'shpinst','do','footnote'}
 # \fcharsetN -> kodlap a fontonkenti \'xx dekodolashoz (a tobbi, pl. 1 = default, 2 = symbol: a dokumentum kodlapja)
-rtf_fcharset_cp={0:'cp1252',77:'mac-roman',128:'cp932',129:'cp949',130:'johab',134:'gbk',136:'big5',161:'cp1253',
+# (a mac_* nevek egy resze a codec_aliases-ban van)
+rtf_fcharset_cp={0:'cp1252',77:'mac-roman',78:'mac_japanese',79:'mac_chinesetrad',80:'mac_korean',81:'mac_arabic',82:'mac_hebrew',
+    83:'mac-greek',84:'mac-cyrillic',85:'mac_chinesesimp',86:'mac_rumanian',87:'mac_ukrainian',88:'mac_thai',89:'mac_ce',
+    128:'cp932',129:'cp949',130:'johab',134:'gbk',136:'big5',161:'cp1253',
     162:'cp1254',163:'cp1258',177:'cp1255',178:'cp1256',186:'cp1257',204:'cp1251',222:'cp874',238:'cp1250',
     254:'cp437',255:'cp850'}
 rtf_font_re=re.compile(r"\\f(\d+)(?![0-9])")
