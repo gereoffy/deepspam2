@@ -552,7 +552,7 @@ rtf_special_syms={'\\':'\\','{':'{','}':'}','~':'\xa0','_':'-','\r':'\n','\n':'\
 
 def rtf_font_codepages(text):
   # {\fonttbl{\f0\froman\fcharset238 Times New Roman;}...} -> {'0':'cp1250',...}
-  m=re.search(r"\{\\fonttbl",text)
+  m=re.search(r"\{\s*\\fonttbl",text)
   if not m: return {}
   depth=0; end=len(text)
   for b in re.finditer(r"\\[\\{}]|[{}]",text[m.start():m.start()+1000000]):
@@ -584,6 +584,7 @@ def rtf_fallback_text(text,encoding="cp1252"):
     word,arg,hx,sym,brace,txt=m.groups()
     if hexes and not hx:
       out.append(bytes.fromhex(''.join(hexes)).decode(fonts.get(font,encoding),'ignore')); hexes=[]
+    if not (word or hx or sym or brace or txt): continue  # sorvege: nem szamit, a {\n\*\szo is a csoport eleje
     after_star,star=star,False
     if curskip:
       if brace: curskip=0  # a csoporthatar veget vet a helyettesito karakterek kihagyasanak
@@ -606,7 +607,7 @@ def rtf_fallback_text(text,encoding="cp1252"):
         pos+=max(0,int(arg)); continue  # \binN: N byte binaris adat (barmi lehet benne, kapcsos zarojel is)
       if after_star and word in rtf_transparent_groups:
         skip=stack[-1][0] if stack else False  # a \* visszavonasa: csak akkor rejtett, ha a szulo csoport is az
-      elif first and word in rtf_skip_groups: skip=True
+      elif word in rtf_skip_groups: skip=True  # nem csak a csoport elejen: {\object\objw1\*\objdata ...}, { \fonttbl ...}
       elif word=='f' and arg: font=arg
       elif word=='deff' and arg: deff=font=arg
       elif word=='plain': font=deff
@@ -618,6 +619,7 @@ def rtf_fallback_text(text,encoding="cp1252"):
         out.append(chr(c) if 0<=c<=0x10FFFF else "\ufffd"); curskip=ucskip  # tartomanyon kivul (pl. \u9999999999): ne dobjon kivetelt
     elif sym:
       if sym=='*' and first: skip=True; star=True; group_start=True  # a kovetkezo szo meg a csoport "elso" szava
+        # (a csoport kozepen nem rejt: \b\*\cs121 szoveg)
       elif not skip and sym in rtf_special_syms: out.append(rtf_special_syms[sym])
     elif hx:
       if not skip: hexes.append(hx)

@@ -12,5 +12,22 @@ class TestRtfFallback(unittest.TestCase):
         self.check(r"{\rtf1 a{\*\footnote note}b}","anoteb")
         self.check(r"{\rtf1 a{\pict{\*\footnote note}}b}","ab")  # a szulo csoport rejtett
 
+    def test_skipped_group_name_is_not_the_first_word(self):
+        self.check(r"{\rtf1 a{\object\objw1\objh2{\+\objupdate\*\objdata 0105}}b}","ab")
+        self.check(r"{\rtf1 a\object1\objw1{\+\objupdate1\*\objdata2 0105{\*\x 1}02}}","a")
+        self.check(r"{\rtf1 a{*\generator Writer;}b}","a*b")  # hibas: a \ hianyzik a * elol
+
+    def test_whitespace_before_the_group_name(self):
+        self.check("{\\rtf1 a{\n\\*\\unknown x}b{\r\n\\colortbl;\\red0;}c}","abc")
+        self.check("{\\rtf1 a{ \\pict 0102}b}","a b")
+
+    def test_font_table_after_whitespace(self):
+        rtf="{\\rtf1\\ansi{ \\fonttbl {\\f0\\fcharset238 Times;}}\\f0\\'f5}"
+        self.assertEqual({"0":"cp1250"},rtf_font_codepages(rtf))
+        self.check(rtf," \u0151")
+
+    def test_star_inside_a_group_does_not_hide(self):
+        self.check(r"{\rtf1 a{\b\*\cs121 text}b}","atextb")
+
 if __name__=="__main__":
     unittest.main()

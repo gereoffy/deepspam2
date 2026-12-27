@@ -584,6 +584,8 @@ Beépített, függőség nélküli, egymenetes RTF → szöveg kinyerő (tartal�
 - Kihagyja a `\*`-gal kezdődő csoportokat és az `rtf_skip_groups` csoportjait (font-, szín-, stílus- és
   listatáblák, `\info`, kép, objektum, fejléc/lábléc, mezőkód, `\shprslt`, alakzat-tulajdonságok).
   A `\*\shpinst` és `\*\do` (szövegdobozok, régi rajzobjektumok), valamint a `\*`-gal jelölt lábjegyzet (`\*\footnote`) szövege bekerül, a `\shprslt`-másolat nem.
+- Az `rtf_skip_groups` szavai a csoporton belül bárhol állhatnak, onnantól rejtenek a csoport végéig (`{\object\objw1\*\objdata …}`,
+  `{ \fonttbl …}`). A `\*` viszont csak a csoport elején rejt (előtte sortörés lehet): a közepén látható szöveg is követheti (`\b\*\cs121 szöveg`).
 - A `\'xx` escape-eket az aktuális font `\fcharset`-je (`rtf_font_codepages()`), ennek hiányában az `encoding`
   szerint dekódolja (az egymás utáni bájtokat együtt, így a többbájtos kódlapok is működnek); a `\uN` → Unicode
   karakter (negatív N: +65536; a tartományon kívüli, pl. `\u9999999999` U+FFFD lesz, kivétel nélkül), a `\ucN`
