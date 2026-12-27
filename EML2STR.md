@@ -37,7 +37,7 @@ az RTF részeket viszont a beépített kinyerővel feldolgozza.
 | `_ASCII_PROBE` | `bytes` | Próbaszöveg az `ascii_compatible()`-hez: a utf-7 (`+x-`), hz (`~~`), iso-2022 (`ESC $ B`) és utf-16/32 (páratlan hossz) mind elrontja. |
 | `_ACCENT_LETTERS` | `str` | A magyar és a hiányzó német ékezetes betűk (`áéíóöőúüűÁÉÍÓÖŐÚÜŰäÄß`): ebből épül a `_ACCENT_U8` és a `_MOJI` is. |
 | `_ACCENT_U8` | `re.Pattern` | A `_ACCENT_LETTERS` UTF-8 bájtpárjai (kezdőbájtonként csoportosítva) az `is_utf8_mixed()`-hez. |
-| `rtf_token_re`, `rtf_skip_groups`, `rtf_transparent_groups`, `rtf_fcharset_cp`, `rtf_font_re`, `rtf_special_words`, `rtf_special_syms` | | Az `rtf_fallback_text()` tokenizáló regexe, a kihagyandó (nem szöveg) csoportok, a szöveget tartalmazó `\*`-os csoportok (`shpinst`, `do`: szövegdobozok), a `\fcharsetN` → kódlap tábla, a fonttábla `\fN` bejegyzéseit kereső regex (`rtf_font_codepages()`), és a nevesített írásjelek / szimbólumok leképezése. |
+| `rtf_token_re`, `rtf_skip_groups`, `rtf_transparent_groups`, `rtf_fcharset_cp`, `rtf_font_re`, `rtf_special_words`, `rtf_special_syms` | | Az `rtf_fallback_text()` tokenizáló regexe, a kihagyandó (nem szöveg) csoportok, a szöveget tartalmazó `\*`-os csoportok (`shpinst`, `do`: szövegdobozok, `footnote`: lábjegyzet), a `\fcharsetN` → kódlap tábla, a fonttábla `\fN` bejegyzéseit kereső regex (`rtf_font_codepages()`), és a nevesített írásjelek / szimbólumok leképezése. |
 | `INLINE_TAGS` | `set[str]` | A `html2text()` soron belüli tagjei, amik nem törik meg a szót (nem kerül szóköz a helyükre); lásd ott. |
 | `HTML_TAGS`, `SPACE_TAGS` | `set[str]` | Az ismert HTML elemek a `tag_type()` szerinti névvel, és közülük a nem soron belüliek (`HTML_TAGS - INLINE_TAGS`): ezek helyére kerül szóköz, ha nem sortörést adnak. Ami nincs a `HTML_TAGS`-ben, az ismeretlen, soron belüli elem; lásd a `html2text()`-nél. |
 | `PRE_TAGS` | `set[str]` | A `html2text()` whitespace-megőrző elemei (`pre`, `textarea`, `listing`, `xmp`): bennük a sorvég sortörés; lásd ott. |
@@ -583,7 +583,7 @@ Beépített, függőség nélküli, egymenetes RTF → szöveg kinyerő (tartal�
   állapotát (rejtett-e, `\ucN`, aktuális font) veremben tartja.
 - Kihagyja a `\*`-gal kezdődő csoportokat és az `rtf_skip_groups` csoportjait (font-, szín-, stílus- és
   listatáblák, `\info`, kép, objektum, fejléc/lábléc, mezőkód, `\shprslt`, alakzat-tulajdonságok).
-  A `\*\shpinst` és `\*\do` (szövegdobozok, régi rajzobjektumok) szövege bekerül, a `\shprslt`-másolat nem.
+  A `\*\shpinst` és `\*\do` (szövegdobozok, régi rajzobjektumok), valamint a `\*`-gal jelölt lábjegyzet (`\*\footnote`) szövege bekerül, a `\shprslt`-másolat nem.
 - A `\'xx` escape-eket az aktuális font `\fcharset`-je (`rtf_font_codepages()`), ennek hiányában az `encoding`
   szerint dekódolja (az egymás utáni bájtokat együtt, így a többbájtos kódlapok is működnek); a `\uN` → Unicode
   karakter (negatív N: +65536; a tartományon kívüli, pl. `\u9999999999` U+FFFD lesz, kivétel nélkül), a `\ucN`

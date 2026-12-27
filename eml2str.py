@@ -537,7 +537,8 @@ rtf_skip_groups={'fonttbl','colortbl','stylesheet','info','pict','object','objda
     'themedata','colorschememapping','datastore','latentstyles','xmlnstbl','fldinst','shprslt','sp','sn','sv'}
 # \* -os csoportok, amiknek a szovege a dokumentum resze: szovegdobozok ({\shp{\*\shpinst ...{\shptxt ...}}})
 # es regi rajzobjektumok ({\*\do ...{\dptxbxtext ...}}); a \shprslt masolatot (ugyanaz a szoveg) kihagyjuk
-rtf_transparent_groups={'shpinst','do'}
+# a labjegyzet is latszik, akar \* -gal, akar anelkul all
+rtf_transparent_groups={'shpinst','do','footnote'}
 # \fcharsetN -> kodlap a fontonkenti \'xx dekodolashoz (a tobbi, pl. 1 = default, 2 = symbol: a dokumentum kodlapja)
 rtf_fcharset_cp={0:'cp1252',77:'mac-roman',128:'cp932',129:'cp949',130:'johab',134:'gbk',136:'big5',161:'cp1253',
     162:'cp1254',163:'cp1258',177:'cp1255',178:'cp1256',186:'cp1257',204:'cp1251',222:'cp874',238:'cp1250',
