@@ -567,7 +567,7 @@ def rtf_font_codepages(text):
   starts=list(rtf_font_re.finditer(tbl))
   for i,f in enumerate(starts):
     seg=tbl[f.end():starts[i+1].start() if i+1<len(starts) else len(tbl)]
-    c=re.search(r"\\fcharset(\d+)",seg)
+    c=re.search(r"\\fcharset(\d{1,10})(?!\d)",seg)  # az int() tobb ezer szamjegyre kivetelt dob (python 3.11+)
     if c and int(c.group(1)) in rtf_fcharset_cp: fonts[f.group(1)]=rtf_fcharset_cp[int(c.group(1))]
   return fonts
 
