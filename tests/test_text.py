@@ -1,6 +1,6 @@
 # Az eml2str.py szovegkinyeresenek tesztjei: a fejlecek es kodlapok dekodolasa, a level szovegenek kivalasztasa, naptar, docx.
 # (A html2text tesztjei nem itt vannak.) Futtatas a repo gyokerebol: python3 -m unittest discover tests
-import io,os,sys,unittest,zipfile
+import base64,io,os,sys,unittest,zipfile
 sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),".."))
 from eml2str import eml2str,hdrdecode4,decode_from,safe_decode,charset_name,fix_chars,fix_mojibake,is_utf8_mixed,decode_payload,remove_spamtag
 
@@ -91,9 +91,18 @@ class TestCharsets(unittest.TestCase):
         self.assertEqual("it’s",fix_mojibake("it’s".encode("utf-8").decode("cp1252")))
         self.assertEqual(HU,fix_mojibake(HU))
 
+PLAIN="Content-Type: text/plain\n\n%s"
+HTML="Content-Type: text/html\n\n<p>%s</p>"
+def chars(n,c="a"):  # n-1 karakteres szoveg; a betuje mutatja, melyik reszbol valo
+    return " ".join([c*9]*(n//10))
+
 class TestTextSelection(unittest.TestCase):
     def mail(self,sub,*parts):
         return text("Content-Type: multipart/%s; boundary=x"%sub,"".join("--x\n%s\n"%p for p in parts)+"--x--\n").strip()
+    def check_pairs(self,sub,*rows):  # (elso resz, hossza, kesobbi resz, hossza, melyik a level szovege): az elso resz csupa a, a kesobbi csupa b betu
+        for first,n1,later,n2,winner in rows:
+            a,b=chars(n1,"a"),chars(n2,"b")
+            with self.subTest(sub=sub,first=first[14:24],n1=n1,later=later[14:24],n2=n2): self.assertEqual({"a":a,"b":b}[winner],self.mail(sub,first%a,later%b))
 
     def test_mixed_and_alternative(self):
         first="Content-Type: text/plain\n\nfirst text"
@@ -133,6 +142,63 @@ class TestTextSelection(unittest.TestCase):
     def test_mail_without_text(self):
         for msg in (b"",b"\n",b"Subject: x\n\n",b"Content-Type: image/png\n\nx"):
             with self.subTest(msg=msg): self.assertEqual("",eml2str(msg))
+
+    def test_later_part_of_a_mixed_mail(self):  # az elso szoveget csak a legalabb 2x olyan hosszu kesobbi valtja le, sima szovegnel legalabb 500 karakter is kell
+        for sub in ("mixed","related","signed"):
+            self.check_pairs(sub,(PLAIN,100,PLAIN,300,"a"),  # 2x, de rovid: lablec, reklam
+                                 (PLAIN,100,PLAIN,600,"b"),(PLAIN,400,PLAIN,600,"a"),
+                                 (HTML,100,HTML,150,"a"),(HTML,100,HTML,250,"b"),
+                                 (HTML,100,PLAIN,300,"a"),(HTML,100,PLAIN,600,"b"),
+                                 (PLAIN,100,HTML,30,"b"),    # sima szoveg utan a HTML rovidebben is: tobbnyire hibasan jelolt alternative
+                                 (PLAIN,100,HTML,10,"a"))    # de a nagyon rovid nem
+
+    def test_later_version_of_an_alternative(self):  # a kesobbi valtozat nyer, ha legalabb fele olyan hosszu; a HTML 20 karakter felett mindig
+        for sub in ("alternative","report"):
+            self.check_pairs(sub,(PLAIN,90,PLAIN,40,"a"),(PLAIN,90,PLAIN,50,"b"),(PLAIN,200,HTML,10,"a"),(PLAIN,200,HTML,30,"b"),(HTML,100,PLAIN,900,"b"))
+
+    def test_nothing_is_read_after_a_long_html(self):  # 200 karakternel hosszabb HTML utan megall
+        self.check_pairs("mixed",(HTML,300,HTML,900,"a"),(HTML,300,PLAIN,900,"a"))
+        self.check_pairs("alternative",(HTML,300,PLAIN,900,"a"),(HTML,300,HTML,900,"a"))
+
+    def test_choice_follows_the_selected_part(self):
+        alt="Content-Type: multipart/alternative; boundary=y\n\n--y\n%s\n--y\n%s\n--y--\n"
+        # a level utan allo alternative-on belul mar az alternative szabalya dont
+        self.assertEqual(chars(400,"c"),self.mail("mixed",PLAIN%chars(100),alt%(PLAIN%chars(600,"b"),PLAIN%chars(400,"c"))))
+        self.assertEqual(chars(40,"c"),self.mail("mixed",HTML%chars(100),alt%(PLAIN%chars(600,"b"),HTML%chars(40,"c"))))
+        # a kivalasztott HTML utan a kovetkezo HTML-nek mar 2x olyan hosszunak kell lennie
+        self.assertEqual(chars(30,"b"),self.mail("mixed",PLAIN%chars(100),HTML%chars(30,"b"),HTML%chars(40,"c")))
+        self.assertEqual(chars(100,"b"),self.mail("mixed",alt%(PLAIN%chars(100),HTML%chars(100,"b")),PLAIN%chars(300,"c")))
+
+    def test_calendar_does_not_replace_a_short_answer(self):  # a naptar szovege tobbnyire a level masolata vagy csak az esemeny cime
+        cal="Content-Type: text/calendar\n\nBEGIN:VCALENDAR\nSUMMARY:title\nDESCRIPTION:%s\nEND:VCALENDAR"
+        answer="OK, I will be there."
+        self.assertEqual(answer,self.mail("alternative",PLAIN%answer,cal%chars(100,"c")))
+        self.assertEqual(chars(600,"c"),self.mail("alternative",PLAIN%answer,cal%chars(600,"c")))
+        self.assertEqual("the event",self.mail("mixed",cal%"the event"))
+
+    def test_attached_message(self):  # hibaertesites utan a csatolt eredeti level: mar fele olyan hosszan is az a szoveg
+        inner="Content-Type: message/rfc822\n\nSubject: inner\nContent-Type: text/plain\n\n%s"
+        self.check_pairs("mixed",(PLAIN,20,inner,100,"b"),(PLAIN,100,inner,60,"b"),(PLAIN,100,inner,40,"a"),(PLAIN,600,inner,20,"a"))
+        self.assertEqual(chars(100,"b"),self.mail("report",PLAIN%"Delivery failed.","Content-Type: message/delivery-status\n\nStatus: 5.0.0",inner%chars(100,"b")))
+        # a spamassassin jelentese utan mindig az eredeti level
+        report='Spam detection software, running on the system "mx.example.com", has identified this incoming email as possible spam. '+chars(500,"s")
+        self.assertEqual("original text",self.mail("mixed",PLAIN%report,inner%"original text"))
+
+    def test_pdf_or_rtf_under_base64(self):  # a szovegnek jelolt resz base64 alatt PDF / RTF is lehet, jelolt es jeloletlen kodolassal is
+        pdf=base64.encodebytes(b"%PDF-1.4\n"+bytes(range(256))).decode()
+        rtf=base64.encodebytes(br"{\rtf1\ansi rtf text in base64, long enough to be several lines of base64 data here}").decode()
+        for cte in ("","\nContent-Transfer-Encoding: base64"):
+            with self.subTest(cte=cte):
+                self.assertEqual("",text("Content-Type: text/plain"+cte,pdf))
+                self.assertEqual("",text("Content-Type: text/plain\nContent-Disposition: attachment"+cte,pdf))  # csatolt szovegkent sem
+                self.assertEqual("rtf text in base64, long enough to be several lines of base64 data here",text("Content-Type: text/plain"+cte,rtf).strip())
+
+    def test_rtf_parts(self):  # az RTF csatolmany is lehet a level szovege, de az atirt tipusu (.doc-nak alcazott) nem: az tobbnyire kartevo csalija
+        rtf=r"{\rtf1 rtf text}"; att="\nContent-Disposition: attachment"
+        for head,expected in (("Content-Type: application/rtf","rtf text"),("Content-Type: application/rtf"+att,"rtf text"),
+                              ("Content-Type: application/octet-stream","rtf text"),
+                              ("Content-Type: application/msword; name=a.doc","rtf text"),("Content-Type: application/msword; name=a.doc"+att,"")):
+            with self.subTest(head=head): self.assertEqual(expected,text(head,rtf).strip())
 
 class TestCalendar(unittest.TestCase):
     def check(self,data,expected):
