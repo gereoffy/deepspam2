@@ -29,6 +29,8 @@ class TestLineBreaks(HtmlTestCase):
                    ("<blockquote>a</blockquote>b","a\nb"),
                    ("a<hr>b","a\nb"),
                    ("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>","a b\nc"),    # sor: sortores, cella: szokoz
+                   ("<table><caption>a</caption><tr><td>b</table>","a\nb"),
+                   ("<p>a<table><caption>b</caption><tr><td>c</table>","a\n\nb\nc"),
                    ("a<select><option>b<option>c</select>d","a\nb\nc\nd"),
                    ("<DIV>a</DIV><P>b</P>c","a\n\nb\n\nc"))
 
@@ -57,7 +59,9 @@ class TestLineBreaks(HtmlTestCase):
                    ("<pre>a<b>x\ny</b>z\nw</pre>","ax\nyz\nw"),                                     # a belso tagek utan is
                    ("<pre>a\nb</pre>c\nd","a\nb\nc d"),                                              # a zaro tag utan mar nem
                    ("<pre>a</pre><pre>b</pre>","a\nb"),
-                   ("<textarea>a\nb</textarea>","a\nb"),("<xmp>a\nb</xmp>","a\nb"),("<listing>a\nb</listing>","a\nb"))
+                   ("<textarea>a\nb</textarea>","a\nb"),("<xmp>a\nb</xmp>","a\nb"),("<listing>a\nb</listing>","a\nb"),
+                   ("<b>a</b><pre>\r\n\r\nb</pre>","a\n\nb"),("a<br><pre>\n\nb</pre>","a\n\n\nb"),       # csak az elso sorveg marad ki
+                   ("<pre>a<b>\nb</b></pre>","a\nb"))                                                 # belso tag utan az elso is szamit
 
 class TestWords(HtmlTestCase):
     # a szo kozepebe irt tag: a szuronek azt kell latnia, amit az olvaso lat
@@ -101,10 +105,13 @@ class TestTagEnd(HtmlTestCase):
                    ('<a "x>y">z','y">z'),               # attributum neve helyen
                    ('<a title="a"b>c">d','c">d'),       # a lezart ertek utan
                    ("<a b=c>d>e","d>e"),                # idezojel nelkuli ertek: az elso > zarja
-                   ('<a x=y=">">z','">z'))
+                   ('<a x=y=">">z','">z'),
+                   ('<a b /="x>y">z','y">z'),           # a / utan uj attributum kezdodik, a neve lehet = is
+                   ('<i>a</i></ b="x>y">z','ay">z'))       # </ + nem betu: komment, az elso > zarja
 
     def test_unclosed_tag_lasts_to_the_end(self):
-        self.check(('<p>a</p><a title="x>y',"a"),("<p>a</p><b class=x","a"),("a<!-- b","a"))
+        self.check(('<p>a</p><a title="x>y',"a"),("<p>a</p><b class=x","a"),("a<!-- b","a"),
+                   ("a<!-- b <i>c</i>d","acd"))         # lezaratlan komment: az elso >-ig tart, az utana allo szoveg nem veszhet el
 
     def test_comment_doctype_and_xml(self):
         self.check(("a<!-- b > c -->d","ad"),("a<!-- <p>b</p> -->d","ad"),("<!DOCTYPE html><p>a","a"),('<?xml version="1.0"?><p>a',"a"),
@@ -162,9 +169,9 @@ class TestHidden(HtmlTestCase):
 
     def test_font_size(self):  # legfeljebb 2 px, az utolso ertek szamit
         self.check_styles(self.HIDDEN,"font-size:0","FONT-SIZE: 0","font-size:0px","font-size:1px","font-size:2px","font-size:1pt","font-size:1.5pt",
-                          "font-size:0.1em","font-size:.1em","font-size:0.1rem","font-size:10%","font-size:14px;font-size:1px")
+                          "font-size:0.1em","font-size:.1em","font-size:0.1rem","font-size:0.1pc","font-size:10%","font-size:14px;font-size:1px")
         self.check_styles(self.VISIBLE,"font-size:3px","font-size:2pt","font-size:1em","font-size:100%","font-size:small","font-size:1vw",
-                          "font-size:12",                         # egyseg nelkul ervenytelen: a bongeszo nem veszi figyelembe
+                          "font-size:12","font-size:1",           # egyseg nelkul ervenytelen: a bongeszo nem veszi figyelembe
                           "font-size:1px;font-size:14px")
 
     def test_max_height(self):
@@ -196,7 +203,13 @@ class TestHidden(HtmlTestCase):
         self.check(('<b>A</b><p style="display:none">hidden<p>shown',"A\n\nshown"),
                    ('<ul><li>A<li style="display:none">hidden<li>shown</ul>',"A\nshown"),
                    ('<table><tr><td>A</td><td style="display:none">hidden<td>shown</table>',"A shown"),
-                   ('<table><tr><td>A</td></tr><tr style="display:none"><td>hidden<tr><td>shown</table>',"A\nshown"))
+                   ('<table><tr><td>A</td></tr><tr style="display:none"><td>hidden<tr><td>shown</table>',"A\nshown"),
+                   ('<table><tr><th>A<th style="display:none">hidden<th>shown</table>',"A shown"))
+
+    def test_nested_table_or_list_does_not_close_the_hidden_element(self):  # a belso td / li nem a kulsot zarja le
+        self.check(('<table><tr><td>A</td><td style="display:none">hidden<table><tr><td>hidden</td></tr></table>hidden</td><td>shown</table>',"A shown"),
+                   ('<ul><li>A<li style="display:none">hidden<ul><li>hidden</ul>hidden<li>shown</ul>',"A\nshown"),
+                   ('<ol><li>A<li style="display:none">hidden<ol><li>hidden</ol>hidden<li>shown</ol>',"A\nshown"))
 
     def test_hidden_element_closed_by_its_parent(self):
         self.check(('<table><tr><td>A</td><td><div style="display:none">hidden</td><td>shown</td></tr></table>',"A shown"),
@@ -341,6 +354,7 @@ class TestParseHtmlhead(unittest.TestCase):
         for head,expected in ((b'<meta charset="utf-8">',"utf-8"),(b"<META CHARSET=UTF-8>","utf-8"),(b"<meta charset='koi8-r'/>","koi8-r"),
                               (b'<meta charset=" utf-8 ">',"utf-8"),(b'<meta charset="utf-8;">',"utf-8"),
                               (b'<meta http-equiv="Content-Type" content="text/html; charset=windows-1250">',"windows-1250"),
+                              (b'<meta charset="koi8-r" name="x">',"koi8-r"),                        # a zaro idezojelig tart
                               (b'<meta content="text/html;charset = iso-8859-2">',"iso-8859-2"),
                               (b'<title>x</title><meta charset="a"><meta charset="b">',"a")):       # az elso szamit
             with self.subTest(head=head): self.assertEqual(expected,parse_htmlhead(head,"default"))
