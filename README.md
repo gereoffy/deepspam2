@@ -5,7 +5,19 @@ This is a complete rewrite of https://github.com/gereoffy/deepspam1 using PyTorc
 
 Release contains pre-trained model for detecting Hungarian & English language spam emails.
 
-# Project history:
+# Project updates in 2026 using Claude.AI:
+
+- conversion of pytorch model to numpy, called model-lite, reimplementing sentencepiece in pure python
+- implemented explain.py and explain() in both models (token colors based on weight)
+- implemented tnef_mini.py and rtf converter in eml2str.py to replace tnefparse & striprtf modules
+- documenting eml2str and mailer4 usage to EML2STR.md & MAILER4.md in hungarian :)
+- speed optimization of eml2str, replacing some parts with regex, mmap-ed readfolder etc.
+- conversion of eml2str(), deepspam4-milter and the cnn-model to Rust language
+- various charset-detection and fixup implemented: unicode mojibakes, mixed utf8, invisible codes...
+- lot of mime-parsing, qp-detection and html2text fixes (both python and rust version)
+- tests for all of the eml2str.py parsers
+
+# Project history in 2023:
 
 1. deepspam1 tf2-keras model ported to pytorch
 2. new model using SentencePiece and embedding from pretrained XLM
@@ -33,10 +45,12 @@ Release contains pre-trained model for detecting Hungarian & English language sp
 - torch_eval.py: model eval & compare
 - maildedup3.py: email deduplication and parsing, from mbox to txt
 - mailer4.py: Python3 version of my old email reader, used primarily for spam-dataset preparation & model eval
+- explain.py: Show colorized html version of the input text based on deepspam model weight
+- convert_pt2npz.py: convert pytorch weights (.pt) to numpy-format (.npz), used for model-lite
 
 # Libraries included:
 
 - eml2str.py: all of my mime email parser and html2txt converter functions
 - ttykeymap.py: python version of my old getch2.c, console i/o functions and text UI
 - widechars.py: wide unicode utilities, based on https://github.com/jquast/wcwidth
-- striprtf.py: rtf to txt converter, from https://github.com/joshy/striprtf
+- tnef_mini.py: TNEF (winmail.dat) parser, replaces tnefparse & compressed_rtf
