@@ -79,6 +79,8 @@ class TestQpDetect(unittest.TestCase):
     def test_url_parameter_values_do_not_count(self):
         self.check(False,b"http://a.example/?x=3Dab&y=3Dcd&z=3Def",b"http://a.example/?q=E9p&r=FCk&s=F6r&t=95x",
                          b'<a href="http://a.example/?q=E9p&amp;r=FCk&amp;s=F6r">')
+        for name,expected in ((b"midSig",False),(b"trk_email.id",False),(b"n"*64,False),(b"n"*65,True)):  # a nev legfeljebb 64 karakter
+            self.check(expected,b"http://a.example/?a=1"+(b"&amp;"+name+b"=3Dab")*3)
 
     def test_embedded_raw_mail(self):  # visszapattano level: csak egy resze QP, igy az eros jel sem eleg, a resznek szabalyosnak kell lennie
         self.check(True,EQ3+BYTE,EQ3+b"\nReceived: from x")
